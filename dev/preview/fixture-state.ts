@@ -115,8 +115,11 @@ const contents: Content[] = [{ campaign_id: "welcome", name: "Welcome — fixtur
  *  `?history=paged` supplies synthetic paged activity for Ada.
  *  `?history=access-changed` also refuses the earlier page and first fresh read.
  *  `?customers=tag-filter` adds enough synthetic customers to page exact tag matches.
- *  `?customers=legacy-tags` returns the older host's bridged refusal for exact tag reads. */
+ *  `?customers=legacy-tags` returns the older host's bridged refusal for exact tag reads.
+ *  `?customers=tag-retry` returns the same refusal once, then supports the filter. */
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+const legacyTags = params.get("customers") === "legacy-tags";
+let refuseNextTagRead = params.get("customers") === "tag-retry";
 if (params.get("customers") === "tag-filter") {
   const base = records[0]!;
   for (let i = 1; i <= 24; i++) {
@@ -249,7 +252,8 @@ export function fixtureCall(verb: string, args: Record<string, unknown>): unknow
       const query = typeof args.query === "string" ? args.query.toLowerCase() : "";
       const filters = Array.isArray(args.filters) ? (args.filters as Array<{ field?: unknown; op?: unknown; value?: unknown }>) : [];
       const tag = filters.find(f => f.field === "tags" && f.op === "has")?.value;
-      if (typeof tag === "string" && params.get("customers") === "legacy-tags") {
+      if (typeof tag === "string" && (legacyTags || refuseNextTagRead)) {
+        refuseNextTagRead = false;
         throw new ApiError("Cadence refused this request. Inspect fresh status before retrying an effect.", 400, { code: "failed" });
       }
       const rows = records.filter(r =>

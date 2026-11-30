@@ -168,9 +168,9 @@ function CustomerList({
   const total = queryState.data?.total ?? null;
   const totalPages = total === null ? undefined : Math.max(1, Math.ceil(total / LIST_PAGE_SIZE));
   const { loading, error } = queryState;
-  // The host bridge collapses an old runtime's unsupported filter to a generic 400.
+  // The bridge reports unsupported filters and transient host failures as the same refusal.
   const tagFilterRefused = tagFilter !== "" && queryState.failure instanceof ApiError &&
-    queryState.failure.status === 400;
+    queryState.failure.code === "failed";
   const pagingBusy = loading || queryState.updating || query.trim() !== committed;
   const [jumping, setJumping] = useState<number | null>(null);
   const [jumpError, setJumpError] = useState<string | null>(null);
@@ -389,11 +389,16 @@ function CustomerList({
         <Loading>{t("Reading customers…")}</Loading>
       )}
       {viewer.operator && error !== null && !loading && (
-        tagFilterRefused
-          ? <ErrorNotice onRetry={() => changeTagFilter("")} retryLabel={t("Clear tag filter")}>
-              {t("The board could not apply the tag filter. Clear it to keep browsing.")}
-            </ErrorNotice>
-          : <ErrorNotice onRetry={() => void queryState.store.refresh()}>{error}</ErrorNotice>
+        <ErrorNotice onRetry={() => void queryState.store.refresh()}>
+          {tagFilterRefused ? (
+            <>
+              {t("The board could not apply the tag filter.")}{" "}
+              <button type="button" className="lnk" onClick={() => changeTagFilter("")}>
+                {t("Clear tag filter")}
+              </button>
+            </>
+          ) : error}
+        </ErrorNotice>
       )}
       {viewer.operator && error === null && !loading && records.length === 0 && (
         <EmptyState

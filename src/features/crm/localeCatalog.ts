@@ -120,7 +120,7 @@ export const zhTW: Record<string, string> = {
   "Clear the tag filter or change your search.": "請清除標籤篩選條件，或變更搜尋內容。",
   "Clear the tag filter to see all customers.": "清除標籤篩選條件即可查看所有客戶。",
   "Clear tag filter": "清除標籤篩選",
-  "The board could not apply the tag filter. Clear it to keep browsing.": "此看板無法套用標籤篩選。請清除篩選條件以繼續瀏覽。",
+  "The board could not apply the tag filter.": "此看板無法套用標籤篩選。",
   "Filter customers": "篩選客戶",
   "Email consent: any": "電子郵件同意：不限",
   "Filter by email consent": "依電子郵件同意篩選",
