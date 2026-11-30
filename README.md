@@ -20,6 +20,12 @@ zh-HK; text only), with no partial data and no further reads. Customers keep loa
 same mount; every other refusal is handled as before. The dev preview answers those reads
 this way with `?owner=required`.
 
+## Exact customer tag filtering in 0.8.1
+
+Click a tag to filter all customer pages by the exact, case-sensitive tag.
+You can combine a tag with search. If an older board refuses the filter,
+clear the tag to keep browsing without losing your search.
+
 ## Deal-linked touchpoints in 0.8.0
 
 In a customer profile's **Activity & Notes**, a touchpoint can optionally name

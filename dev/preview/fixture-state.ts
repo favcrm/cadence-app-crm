@@ -114,7 +114,8 @@ const contents: Content[] = [{ campaign_id: "welcome", name: "Welcome — fixtur
  *  `?history=truncated` reports that earlier record changes are unavailable;
  *  `?history=paged` supplies synthetic paged activity for Ada.
  *  `?history=access-changed` also refuses the earlier page and first fresh read.
- *  `?customers=tag-filter` adds enough synthetic customers to page exact tag matches. */
+ *  `?customers=tag-filter` adds enough synthetic customers to page exact tag matches.
+ *  `?customers=legacy-tags` returns the older host's bridged refusal for exact tag reads. */
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 if (params.get("customers") === "tag-filter") {
   const base = records[0]!;
@@ -248,6 +249,9 @@ export function fixtureCall(verb: string, args: Record<string, unknown>): unknow
       const query = typeof args.query === "string" ? args.query.toLowerCase() : "";
       const filters = Array.isArray(args.filters) ? (args.filters as Array<{ field?: unknown; op?: unknown; value?: unknown }>) : [];
       const tag = filters.find(f => f.field === "tags" && f.op === "has")?.value;
+      if (typeof tag === "string" && params.get("customers") === "legacy-tags") {
+        throw new ApiError("Cadence refused this request. Inspect fresh status before retrying an effect.", 400, { code: "failed" });
+      }
       const rows = records.filter(r =>
         (typeof tag !== "string" || r.profile.tags.includes(tag)) &&
         `${r.profile.display_name} ${r.profile.email ?? ""} ${r.profile.tags.join(" ")}`.toLowerCase().includes(query),
