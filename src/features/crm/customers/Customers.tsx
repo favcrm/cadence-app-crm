@@ -391,11 +391,13 @@ function CustomerList({
       {viewer.operator && error === null && !loading && records.length === 0 && (
         <EmptyState
           name="customers"
-          title={t(committed === "" ? "No customers yet" : "No customers match this search")}
+          title={tagFilter ? t("No customers match the current filters") : t(committed === "" ? "No customers yet" : "No customers match this search")}
         >
-          {committed === ""
-            ? viewer.canvas ? t("Only real server rows appear here.") : t("Create the first record with New customer. Only real server rows appear here.")
-            : t("Clear the search to see every record.")}
+          {tagFilter
+            ? committed ? t("Clear the tag filter or change your search.") : t("Clear the tag filter to see all customers.")
+            : committed === ""
+              ? viewer.canvas ? t("Only real server rows appear here.") : t("Create the first record with New customer. Only real server rows appear here.")
+              : t("Clear the search to see every record.")}
         </EmptyState>
       )}
       <span role="status"><QueryRefresh updating={queryState.updating} /></span>
