@@ -26,6 +26,18 @@ test("bridge admits table selectors, records.aggregate, and records.batch", () =
   expect(batch.items).toHaveLength(1);
 });
 
+test("Customer 360 uses the scoped record envelope and rejects authority fields", () => {
+  expect(services.cleanArgs("records.show", {
+    crm_operation: "timeline.list", crm_args: { customer_id: "customer-1", limit: 30 },
+  }, false)).toEqual({ crm_operation: "timeline.list", crm_args: { customer_id: "customer-1", limit: 30 } });
+  expect(services.cleanArgs("records.update", {
+    crm_operation: "note.create", crm_args: { customer_id: "customer-1", body: "hello" }, request_id: "request-1",
+  }, false)).toEqual({
+    crm_operation: "note.create", crm_args: { customer_id: "customer-1", body: "hello" }, request_id: "request-1",
+  });
+  expect(() => services.cleanArgs("records.show", { crm_operation: "timeline.list", crm_args: {}, actor: "owner" }, false)).toThrow();
+});
+
 test("parseNoteRecord validates required fields and archived_at", () => {
   const active = hostActionsModule.parseNoteRecord({
     id: "note-1",

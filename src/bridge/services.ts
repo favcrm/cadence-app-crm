@@ -8,7 +8,7 @@ type CsvDecision = { row: number; action: string; expected_revision?: number };
 export type Base = { mode: "all" } | { mode: "segment"; segment_id: string } | { mode: "custom"; customer_ids: string[] };
 export interface RecordFilter { field: string; op: "eq" | "contains" | "prefix" | "gte" | "lte" | "in" | "has"; value: unknown }
 export interface RecordSort { field: string; direction?: "asc" | "desc" }
-export interface CallArgs {
+interface LegacyCallArgs {
   "records.list": {
     table?: string;
     query?: string;
@@ -19,9 +19,9 @@ export interface CallArgs {
     limit?: number;
     cursor?: string;
   };
-  "records.show": { record_id: string; table?: string; history_cursor?: string };
+  "records.show": { record_id: string; table?: string; history_cursor?: string } | { crm_operation: string; crm_args: unknown };
   "records.create": { record_id?: string; table?: string; profile: unknown; consent_provenance?: unknown };
-  "records.update": { record_id: string; expected_revision: number; table?: string; profile: unknown; consent_provenance?: unknown };
+  "records.update": { record_id: string; expected_revision: number; table?: string; profile: unknown; consent_provenance?: unknown } | { crm_operation: string; crm_args: unknown; request_id: string };
   "records.aggregate": { table?: string; query?: string; filters?: RecordFilter[]; group_by?: string[]; sum?: string[] };
   "records.batch": { items: Array<{ record_id: string; profile: unknown; table?: string }>; consent_provenance?: unknown };
   "records.csv.preview": { csv_text: string };
@@ -32,6 +32,26 @@ export interface CallArgs {
     expected_target_revision: number;
     overrides?: Record<string, unknown>;
   };
+}
+export interface CustomerCallArgs {
+  "timeline.list": { customer_id: string; kinds?: string[]; after?: string; limit?: number };
+  "timeline.show": { customer_id: string; event_id: string };
+  "source.show": { customer_id: string };
+  "source.set": { customer_id: string; expected_revision: number; channel: string; detail?: string; evidence_ref?: string; first_observed_at?: number; reason?: string };
+  "note.create": { customer_id: string; body: string };
+  "note.archive": { customer_id: string; note_id: string; expected_revision: number };
+  "activity.log": { customer_id: string; kind: string; summary: string; occurred_at?: number; deal_id?: string };
+  "task.create": { customer_id: string; title: string; due_at?: number; assignee_id?: string; deal_id?: string };
+  "task.update": { customer_id: string; task_id: string; expected_revision: number; patch: Record<string, unknown> };
+  "documents.list": { customer_id: string; after?: string; limit?: number };
+  "documents.show": { customer_id: string; document_ref: { kind: "quote" | "invoice"; id: string } };
+  "quote.create": { customer_id: string; title: string; lines: QuoteLine[]; currency?: string; valid_through?: string };
+  "quote.update": { customer_id: string; quote_id: string; expected_revision: number; title: string; lines: QuoteLine[]; currency?: string; valid_through?: string };
+  "quote.transition": { customer_id: string; quote_id: string; expected_revision: number; state: string; evidence?: string };
+  "accounting.link": { customer_id: string; accounting_contact_id: string | null; expected_revision: number };
+  "invoice.draft_from_quote": { customer_id: string; quote_id: string; quote_version: number };
+}
+export interface CallArgs extends LegacyCallArgs {
   "segments.list": Bag; "segments.show": { segment_id: string };
   "segments.save": { segment_id: string; name: string; predicates: unknown[]; expected_revision?: number };
   "exclusions.list": Bag; "exclusions.show": { list_id: string };
@@ -63,6 +83,7 @@ export interface CallArgs {
   );
   "screen.preview.clear": { preview_id: string };
 }
+export interface QuoteLine { description: string; quantity: number; unit_minor?: number }
 export interface Rect { x: number; y: number; w: number; h: number }
 export type SavedPreviewSource = { campaign_id: string; revision: number; sample_first_name?: string };
 export interface SlotArgs {
@@ -80,9 +101,9 @@ export interface SlotArgs {
 // A closed field allowlist is checked again at runtime before serialization.
 export const CALL_FIELDS: Record<keyof CallArgs, readonly string[]> = {
   "records.list": ["table", "query", "filters", "sort", "fields", "omit_fields", "limit", "cursor"],
-  "records.show": ["record_id", "table", "history_cursor"],
+  "records.show": ["record_id", "table", "history_cursor", "crm_operation", "crm_args"],
   "records.create": ["record_id", "table", "profile", "consent_provenance"],
-  "records.update": ["record_id", "expected_revision", "table", "profile", "consent_provenance"],
+  "records.update": ["record_id", "expected_revision", "table", "profile", "consent_provenance", "crm_operation", "crm_args", "request_id"],
   "records.aggregate": ["table", "query", "filters", "group_by", "sum"],
   "records.batch": ["items", "consent_provenance"],
   "records.csv.preview": ["csv_text"], "records.merge": ["source_id", "target_id", "expected_source_revision", "expected_target_revision", "overrides"], "segments.list": [], "segments.show": ["segment_id"], "segments.save": ["segment_id", "name", "predicates", "expected_revision"],

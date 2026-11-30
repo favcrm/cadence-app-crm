@@ -1,12 +1,12 @@
 ---
 app: crm
 title: CRM
-version: '0.8.1'
-summary: Customer records, deals pipeline, tasks, touchpoints, deduplication merge, segments and scoped campaign workflows; sending stays an operator-run host action.
+version: '0.9.0'
+summary: Customer 360 with activity, acquisition, notes, follow-ups, quotes and linked Accounting invoices; sending stays an operator-run host action.
 needs:
   connections: []
   requires:
-    contracts: {app-screens: [1], screen-records: [1], screen-startup: [1], app-storage: [1]}
+    contracts: {app-screens: [1], screen-records: [1], screen-startup: [1], app-storage: [1], crm-customer-360: [1]}
 listing:
   tagline: Run customer records and campaigns with an agent you can audit
   category: customers

@@ -1,0 +1,973 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  serviceCall as transportCall,
+  type CustomerCallArgs,
+  type QuoteLine,
+} from "../../../bridge/services";
+import { patchRoute } from "../../../bridge/route";
+import { parseNoteRecord, type HostScope } from "../hostActions";
+import { useLocale } from "../locale";
+
+type Event = {
+  event_id: string;
+  customer_id: string;
+  kind: string;
+  occurred_at: number;
+  actor: string | null;
+  origin: string;
+  summary: string;
+  subject_ref?: { kind?: string; id?: string; revision?: number };
+};
+type Coverage = { source: string; state: string; earliest_at?: number };
+type Page = { events: Event[]; coverage: Coverage[]; next_cursor: string | null };
+type Source = {
+  revision: number;
+  record_origin: null | { method: string; occurred_at: number; ref?: string };
+  acquisition: null | {
+    channel: string;
+    detail?: string;
+    first_observed_at?: number;
+    evidence_ref?: string;
+  };
+};
+type Document = {
+  kind: "quote" | "invoice";
+  id: string;
+  number: string;
+  title: string;
+  status: string;
+  version?: number;
+  revision?: number;
+  currency?: string;
+  total_minor?: number | null;
+  due_date?: string;
+  valid_through?: string;
+  lines?: QuoteLine[];
+  invoice_id?: string;
+};
+type Documents = {
+  documents: Document[];
+  next_cursor: string | null;
+  accounting: {
+    state: "available" | "restricted" | "unavailable" | "not_connected";
+    accounting_contact_id?: string | null;
+    link_revision?: number;
+  };
+};
+type Receipt =
+  | { status: "applied"; record_id: string; revision?: number; event_id?: string }
+  | { status: "pending"; action_id: string };
+type Props = { scope: HostScope; customerId: string; canWrite: boolean; actions: string[] };
+const kinds = [
+  "profile",
+  "consent",
+  "import",
+  "note",
+  "interaction",
+  "deal",
+  "task",
+  "quote",
+  "invoice",
+  "message",
+  "campaign",
+];
+const channels = ["unknown", "referral", "web", "paid", "event", "inbound", "other"];
+const readableError = (error: unknown) =>
+  error instanceof Error ? error.message : "Request failed";
+function serviceCall<T, K extends keyof CustomerCallArgs = keyof CustomerCallArgs>(
+  scope: HostScope,
+  verb: K,
+  args: CustomerCallArgs[K],
+  requestId?: string,
+): Promise<T> {
+  return requestId
+    ? transportCall<T>(scope, "records.update", {
+        crm_operation: verb,
+        crm_args: args,
+        request_id: requestId,
+      })
+    : transportCall<T>(scope, "records.show", { crm_operation: verb, crm_args: args });
+}
+
+export function useCustomer360Mutation(scope: HostScope, refresh: () => void) {
+  const { t } = useLocale();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const intent = useRef<{ material: string; requestId: string } | null>(null);
+  async function run<K extends keyof CustomerCallArgs>(
+    verb: K,
+    args: CustomerCallArgs[K],
+  ): Promise<boolean> {
+    if (busy) return false;
+    const material = JSON.stringify([verb, args]);
+    if (intent.current?.material !== material)
+      intent.current = { material, requestId: crypto.randomUUID() };
+    setBusy(true);
+    setMessage("");
+    try {
+      const receipt = await serviceCall<Receipt, K>(scope, verb, args, intent.current.requestId);
+      if (receipt?.status === "pending" && typeof receipt.action_id === "string") {
+        intent.current = null;
+        setMessage(`${t("Pending review")}: ${receipt.action_id}`);
+        return false;
+      }
+      if (receipt?.status !== "applied" || typeof receipt.record_id !== "string")
+        throw new Error(t("The host did not return an applied receipt."));
+      intent.current = null;
+      setMessage(`${t("Applied")}: ${receipt.record_id}`);
+      refresh();
+      return true;
+    } catch (error) {
+      setMessage(readableError(error));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, message, run };
+}
+
+export function CustomerSource({ scope, customerId, canWrite, actions }: Props) {
+  const { t, formatDate } = useLocale();
+  const [source, setSource] = useState<Source | null>(null);
+  const [error, setError] = useState("");
+  const [generation, setGeneration] = useState(0);
+  const [editing, setEditing] = useState(false);
+  const [channel, setChannel] = useState("unknown");
+  const [detail, setDetail] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [reason, setReason] = useState("");
+  const [first, setFirst] = useState("");
+  const mutation = useCustomer360Mutation(scope, () => setGeneration((n) => n + 1));
+  useEffect(() => {
+    let live = true;
+    setSource(null);
+    setError("");
+    void serviceCall<Source>(scope, "source.show", { customer_id: customerId })
+      .then((value) => {
+        if (live) setSource(value);
+      })
+      .catch((err) => {
+        if (live) setError(readableError(err));
+      });
+    return () => {
+      live = false;
+    };
+  }, [scope, customerId, generation]);
+  const date = (at: number) => formatDate(at * 1000, { dateStyle: "medium" });
+  return (
+    <section className="crm-sect customer-360-source" aria-label={t("Customer source")}>
+      <div className="customer-section-heading">
+        <h4>{t("Customer source")}</h4>
+        {canWrite && source && actions.includes("source.set") && (
+          <button
+            type="button"
+            onClick={() => {
+              setChannel(source.acquisition?.channel ?? "unknown");
+              setDetail(source.acquisition?.detail ?? "");
+              setEvidence(source.acquisition?.evidence_ref ?? "");
+              setReason("");
+              setFirst(
+                source.acquisition?.first_observed_at
+                  ? new Date(source.acquisition.first_observed_at * 1000).toISOString().slice(0, 10)
+                  : "",
+              );
+              setEditing(true);
+            }}
+          >
+            {t("Edit source")}
+          </button>
+        )}
+      </div>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : !source ? (
+        <p>{t("Loading source…")}</p>
+      ) : (
+        <dl className="customer-360-source-grid">
+          <div>
+            <dt>{t("Record creation")}</dt>
+            <dd>
+              {source.record_origin
+                ? `${source.record_origin.method} · ${date(source.record_origin.occurred_at)}${source.record_origin.ref ? ` · ${source.record_origin.ref}` : ""}`
+                : t("Not recorded")}
+            </dd>
+          </div>
+          <div>
+            <dt>{t("First-known acquisition")}</dt>
+            <dd>
+              {source.acquisition
+                ? [
+                    t(source.acquisition.channel),
+                    source.acquisition.detail,
+                    source.acquisition.first_observed_at
+                      ? date(source.acquisition.first_observed_at)
+                      : null,
+                    source.acquisition.evidence_ref,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : t("Not recorded")}
+            </dd>
+          </div>
+        </dl>
+      )}
+      {editing && source && (
+        <form
+          className="customer-360-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const applied = await mutation.run("source.set", {
+              customer_id: customerId,
+              expected_revision: source.revision,
+              channel,
+              ...(detail.trim() ? { detail: detail.trim() } : {}),
+              ...(evidence.trim() ? { evidence_ref: evidence.trim() } : {}),
+              ...(reason.trim() ? { reason: reason.trim() } : {}),
+              ...(first
+                ? { first_observed_at: Math.floor(new Date(`${first}T00:00:00Z`).getTime() / 1000) }
+                : {}),
+            });
+            if (applied) setEditing(false);
+          }}
+        >
+          <label>
+            {t("Acquisition channel")}
+            <select value={channel} onChange={(e) => setChannel(e.target.value)}>
+              {channels.map((x) => (
+                <option key={x} value={x}>
+                  {t(x)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {t("Details")}
+            <input value={detail} onChange={(e) => setDetail(e.target.value)} />
+          </label>
+          <label>
+            {t("Evidence reference")}
+            <input value={evidence} onChange={(e) => setEvidence(e.target.value)} />
+          </label>
+          <label>
+            {t("First observed date")}
+            <input type="date" value={first} onChange={(e) => setFirst(e.target.value)} />
+          </label>
+          <label>
+            {t("Reason for correction")}
+            <input value={reason} onChange={(e) => setReason(e.target.value)} />
+          </label>
+          <div>
+            <button disabled={mutation.busy}>{t("Save source")}</button>{" "}
+            <button type="button" onClick={() => setEditing(false)}>
+              {t("Cancel")}
+            </button>
+          </div>
+        </form>
+      )}
+      <p role="status">{mutation.message}</p>
+    </section>
+  );
+}
+
+export function CustomerActivity({ scope, customerId, canWrite, actions }: Props) {
+  const { t, formatDate } = useLocale();
+  const [kind, setKind] = useState("");
+  const [page, setPage] = useState<Page | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  const [selected, setSelected] = useState<Event | null>(null);
+  const [confirmArchive, setConfirmArchive] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [summary, setSummary] = useState("");
+  const [interaction, setInteraction] = useState("call");
+  const [task, setTask] = useState("");
+  const [due, setDue] = useState("");
+  const request = useRef(0);
+  const mutation = useCustomer360Mutation(scope, () => setGeneration((n) => n + 1));
+  async function archiveNote(event: Event) {
+    const id = event.subject_ref?.id;
+    if (!id) return;
+    try {
+      const result = await transportCall<{ record: unknown }>(scope, "records.show", {
+        table: "notes",
+        record_id: id,
+      });
+      const note = parseNoteRecord(result.record);
+      if (note.id !== id || note.customerId !== customerId || note.archivedAt !== null)
+        throw new Error(t("This note is no longer available."));
+      if (
+        await mutation.run("note.archive", {
+          customer_id: customerId,
+          note_id: id,
+          expected_revision: note.revision,
+        })
+      )
+        setSelected(null);
+    } catch (error) {
+      setError(readableError(error));
+    }
+  }
+  async function load(after?: string) {
+    const n = ++request.current;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await serviceCall<Page>(scope, "timeline.list", {
+        customer_id: customerId,
+        ...(kind ? { kinds: [kind] } : {}),
+        ...(after ? { after } : {}),
+        limit: 30,
+      });
+      if (n !== request.current) return;
+      setPage((old) =>
+        after && old ? { ...result, events: [...old.events, ...result.events] } : result,
+      );
+    } catch (err) {
+      if (n === request.current) {
+        setPage(null);
+        setError(readableError(err));
+      }
+    } finally {
+      if (n === request.current) setBusy(false);
+    }
+  }
+  useEffect(() => {
+    setPage(null);
+    void load();
+    return () => {
+      request.current++;
+    };
+  }, [scope, customerId, kind, generation]);
+  const date = (at: number) => formatDate(at * 1000, { dateStyle: "medium", timeStyle: "short" });
+  return (
+    <section className="customer-activity-panel customer-360" aria-label={t("Activity")}>
+      <div className="customer-section-heading">
+        <div>
+          <h4>{t("Activity")}</h4>
+          <p>
+            {t("Available history is shown below; missing activity may not have been recorded.")}
+          </p>
+        </div>
+      </div>
+      <details className="crm-sect">
+        <summary>{t("History coverage")}</summary>
+        {page?.coverage.map((c) => (
+          <p key={c.source}>
+            <strong>{t(c.source)}</strong>: {t(c.state)}
+            {c.earliest_at ? ` · ${t("Earliest retained")}: ${date(c.earliest_at)}` : ""}
+          </p>
+        ))}
+      </details>
+      {canWrite && (
+        <div className="customer-360-actions">
+          {actions.includes("note.create") && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (
+                  await mutation.run("note.create", { customer_id: customerId, body: note.trim() })
+                )
+                  setNote("");
+              }}
+            >
+              <label>
+                {t("Quick note")}
+                <textarea
+                  required
+                  maxLength={4000}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+              </label>
+              <button disabled={mutation.busy || !note.trim()}>{t("Save note")}</button>
+            </form>
+          )}
+          {actions.includes("activity.log") && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (
+                  await mutation.run("activity.log", {
+                    customer_id: customerId,
+                    kind: interaction,
+                    summary: summary.trim(),
+                  })
+                )
+                  setSummary("");
+              }}
+            >
+              <label>
+                {t("Interaction type")}
+                <select value={interaction} onChange={(e) => setInteraction(e.target.value)}>
+                  {["call", "meeting", "email", "other"].map((x) => (
+                    <option key={x} value={x}>
+                      {t(x)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {t("Interaction summary")}
+                <input required value={summary} onChange={(e) => setSummary(e.target.value)} />
+              </label>
+              <button disabled={mutation.busy || !summary.trim()}>{t("Log activity")}</button>
+            </form>
+          )}
+          {actions.includes("task.create") && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (
+                  await mutation.run("task.create", {
+                    customer_id: customerId,
+                    title: task.trim(),
+                    ...(due
+                      ? { due_at: Math.floor(new Date(`${due}T00:00:00Z`).getTime() / 1000) }
+                      : {}),
+                  })
+                ) {
+                  setTask("");
+                  setDue("");
+                }
+              }}
+            >
+              <label>
+                {t("Follow-up")}
+                <input required value={task} onChange={(e) => setTask(e.target.value)} />
+              </label>
+              <label>
+                {t("Due date")}
+                <input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
+              </label>
+              <button disabled={mutation.busy || !task.trim()}>{t("Add task")}</button>
+            </form>
+          )}
+        </div>
+      )}
+      <p role="status">{mutation.message}</p>
+      <label>
+        {t("Filter activity")}{" "}
+        <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">{t("All activity")}</option>
+          {kinds.map((x) => (
+            <option key={x} value={x}>
+              {t(x)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {error ? (
+        <p role="alert">
+          {error}{" "}
+          <button type="button" onClick={() => void load()}>
+            {t("Retry")}
+          </button>
+        </p>
+      ) : !page && busy ? (
+        <p>{t("Loading activity…")}</p>
+      ) : page?.events.length ? (
+        <ol className="crm-timeline">
+          {page.events.map((event) => (
+            <li key={event.event_id}>
+              <button
+                type="button"
+                className="customer-activity-row"
+                onClick={() => {
+                  setSelected(null);
+                  void serviceCall<{ event: Event }>(scope, "timeline.show", {
+                    customer_id: customerId,
+                    event_id: event.event_id,
+                  })
+                    .then((r) => setSelected(r.event))
+                    .catch((err) => setError(readableError(err)));
+                }}
+              >
+                <span className="customer-activity-copy">
+                  <strong>{event.summary}</strong>
+                  <span>
+                    {t(event.kind)} · {date(event.occurred_at)} · {event.actor ?? t("Not recorded")}
+                  </span>
+                </span>
+                <span aria-hidden="true">›</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        page && <p>{t("No visible activity.")}</p>
+      )}
+      {page?.next_cursor && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void load(page.next_cursor ?? undefined)}
+        >
+          {t("Load earlier activity")}
+        </button>
+      )}
+      {selected && (
+        <section className="crm-sect" aria-label={t("Activity details")}>
+          <h4>{t("Activity details")}</h4>
+          <p>{selected.summary}</p>
+          <p>
+            {date(selected.occurred_at)} · {selected.actor ?? t("Not recorded")} · {selected.origin}
+          </p>
+          <p>{selected.event_id}</p>
+          {canWrite &&
+            actions.includes("note.archive") &&
+            selected.kind === "note" &&
+            selected.subject_ref?.id && (
+              <button
+                type="button"
+                disabled={mutation.busy}
+                onClick={() => setConfirmArchive(selected.event_id)}
+              >
+                {t("Archive")}
+              </button>
+            )}{" "}
+          {confirmArchive === selected.event_id && (
+            <div className="customer-360-buttons">
+              <p>{t("Archive this note?")}</p>
+              <button
+                type="button"
+                disabled={mutation.busy}
+                onClick={() => void archiveNote(selected)}
+              >
+                {t("Archive")}
+              </button>
+              <button type="button" onClick={() => setConfirmArchive(null)}>
+                {t("Cancel")}
+              </button>
+            </div>
+          )}
+          <button type="button" onClick={() => setSelected(null)}>
+            {t("Close")}
+          </button>
+        </section>
+      )}
+      {selected?.subject_ref?.id &&
+        (selected.subject_ref.kind === "deal" || selected.subject_ref.kind === "task") &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(selected.subject_ref.id) && (
+          <button
+            type="button"
+            onClick={() =>
+              void patchRoute({
+                section: selected.subject_ref!.kind === "deal" ? "deals" : "tasks",
+                view: "list",
+                record_id: selected.subject_ref!.id!,
+                segment_id: null,
+                params: {},
+              }).catch((err) => setError(readableError(err)))
+            }
+          >
+            {t("Open linked record")}
+          </button>
+        )}
+    </section>
+  );
+}
+
+export function CustomerDocuments({ scope, customerId, canWrite, actions }: Props) {
+  const { t, formatNumber } = useLocale();
+  const [page, setPage] = useState<Documents | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  const request = useRef(0);
+  const [selected, setSelected] = useState<Document | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState("");
+  const [lines, setLines] = useState<QuoteLine[]>([{ description: "", quantity: 1 }]);
+  const [currency, setCurrency] = useState("");
+  const [valid, setValid] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [contact, setContact] = useState("");
+  const [confirmation, setConfirmation] = useState<{
+    label: string;
+    apply: () => Promise<boolean>;
+  } | null>(null);
+  const mutation = useCustomer360Mutation(scope, () => {
+    setGeneration((n) => n + 1);
+    setSelected(null);
+    setConfirmation(null);
+  });
+  async function load(after?: string) {
+    const n = ++request.current;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await serviceCall<Documents>(scope, "documents.list", {
+        customer_id: customerId,
+        ...(after ? { after } : {}),
+        limit: 30,
+      });
+      if (n === request.current)
+        setPage((old) =>
+          after && old ? { ...result, documents: [...old.documents, ...result.documents] } : result,
+        );
+    } catch (err) {
+      if (n === request.current) {
+        setPage(null);
+        setError(readableError(err));
+      }
+    } finally {
+      if (n === request.current) setBusy(false);
+    }
+  }
+  useEffect(() => {
+    setPage(null);
+    void load();
+    return () => {
+      request.current++;
+    };
+  }, [scope, customerId, generation]);
+  useEffect(() => {
+    setContact(page?.accounting.accounting_contact_id ?? "");
+  }, [page?.accounting.accounting_contact_id]);
+  function start(doc?: Document) {
+    setSelected(doc ?? null);
+    setTitle(doc?.title ?? "");
+    setLines(
+      doc?.lines?.length
+        ? doc.lines.map((line) => ({ ...line }))
+        : [{ description: "", quantity: 1 }],
+    );
+    setCurrency(doc?.currency ?? "");
+    setValid(doc?.valid_through ?? "");
+    setEditing(true);
+  }
+  return (
+    <section className="customer-360" aria-label={t("Documents")}>
+      <div className="customer-section-heading">
+        <div>
+          <h4>{t("Documents")}</h4>
+          <p>{t("Quotes are managed in CRM. Invoices belong to Accounting.")}</p>
+        </div>
+        {canWrite && actions.includes("quote.create") && (
+          <button type="button" onClick={() => start()}>
+            {t("New quote")}
+          </button>
+        )}
+      </div>
+      {page && (
+        <p>
+          {t("Accounting")}: {t(page.accounting.state)}
+          {page.accounting.accounting_contact_id
+            ? ` · ${page.accounting.accounting_contact_id}`
+            : ""}
+        </p>
+      )}
+      {error ? (
+        <p role="alert">
+          {error} <button onClick={() => void load()}>{t("Retry")}</button>
+        </p>
+      ) : !page && busy ? (
+        <p>{t("Loading documents…")}</p>
+      ) : page?.documents.length ? (
+        <ul className="customer-contacts">
+          {page.documents.map((doc) => (
+            <li key={`${doc.kind}:${doc.id}`}>
+              <div>
+                <strong>{doc.title}</strong>
+                <p>
+                  {t(doc.kind)} · {doc.number} · {t(doc.status)}
+                  {doc.currency && typeof doc.total_minor === "number"
+                    ? ` · ${doc.currency} ${formatNumber(doc.total_minor / 100)}`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  void serviceCall<{ document: Document }>(scope, "documents.show", {
+                    customer_id: customerId,
+                    document_ref: { kind: doc.kind, id: doc.id },
+                  })
+                    .then((r) => setSelected(r.document))
+                    .catch((err) => setError(readableError(err)));
+                }}
+              >
+                {t("View")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        page && <p>{t("No visible documents.")}</p>
+      )}
+      {canWrite &&
+        actions.includes("accounting.link") &&
+        page?.accounting.link_revision !== undefined && (
+          <form
+            className="customer-360-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const args = {
+                customer_id: customerId,
+                accounting_contact_id: contact.trim() || null,
+                expected_revision: page.accounting.link_revision!,
+              };
+              setConfirmation({
+                label: t("Change the Accounting contact link?"),
+                apply: () => mutation.run("accounting.link", args),
+              });
+            }}
+          >
+            <label>
+              {t("Accounting contact ID (leave blank to unlink)")}
+              <input value={contact} onChange={(e) => setContact(e.target.value)} />
+            </label>
+            <button disabled={mutation.busy}>{t("Save Accounting link")}</button>
+          </form>
+        )}
+      {page?.next_cursor && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void load(page.next_cursor ?? undefined)}
+        >
+          {t("Load more documents")}
+        </button>
+      )}
+      {editing && (
+        <form
+          className="customer-360-form crm-sect"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const common = {
+              customer_id: customerId,
+              title: title.trim(),
+              lines,
+              ...(currency.trim() ? { currency: currency.trim().toUpperCase() } : {}),
+              ...(valid ? { valid_through: valid } : {}),
+            };
+            const ok = selected
+              ? await mutation.run("quote.update", {
+                  ...common,
+                  quote_id: selected.id,
+                  expected_revision: selected.revision!,
+                })
+              : await mutation.run("quote.create", common);
+            if (ok) setEditing(false);
+          }}
+        >
+          <h4>{t(selected ? "Edit quote" : "New quote")}</h4>
+          <label>
+            {t("Title")}
+            <input required value={title} onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          {lines.map((line, index) => (
+            <fieldset key={index}>
+              <legend>
+                {t("Line")} {index + 1}
+              </legend>
+              <label>
+                {t("Description")}
+                <input
+                  required
+                  value={line.description}
+                  onChange={(e) =>
+                    setLines((old) =>
+                      old.map((x, i) => (i === index ? { ...x, description: e.target.value } : x)),
+                    )
+                  }
+                />
+              </label>
+              <label>
+                {t("Quantity")}
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={line.quantity}
+                  onChange={(e) =>
+                    setLines((old) =>
+                      old.map((x, i) =>
+                        i === index ? { ...x, quantity: Number(e.target.value) } : x,
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <label>
+                {t("Unit amount (minor units)")}
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={line.unit_minor ?? ""}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setLines((old) =>
+                      old.map((x, i) => {
+                        if (i !== index) return x;
+                        const { unit_minor: _, ...rest } = x;
+                        return value === "" ? rest : { ...rest, unit_minor: Number(value) };
+                      }),
+                    );
+                  }}
+                />
+              </label>
+              {lines.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setLines((old) => old.filter((_, i) => i !== index))}
+                >
+                  {t("Remove line")}
+                </button>
+              )}
+            </fieldset>
+          ))}
+          {lines.length < 25 && (
+            <button
+              type="button"
+              onClick={() => setLines((old) => [...old, { description: "", quantity: 1 }])}
+            >
+              {t("Add line")}
+            </button>
+          )}
+          <label>
+            {t("Currency")}
+            <input maxLength={3} value={currency} onChange={(e) => setCurrency(e.target.value)} />
+          </label>
+          <label>
+            {t("Valid through")}
+            <input type="date" value={valid} onChange={(e) => setValid(e.target.value)} />
+          </label>
+          <div>
+            <button disabled={mutation.busy || !title.trim()}>{t("Save quote")}</button>{" "}
+            <button type="button" onClick={() => setEditing(false)}>
+              {t("Cancel")}
+            </button>
+          </div>
+        </form>
+      )}
+      {selected && !editing && (
+        <section className="crm-sect">
+          <h4>{selected.title}</h4>
+          <p>
+            {t(selected.status)} · {selected.number}
+            {selected.version !== undefined ? ` · v${selected.version}` : ""}
+          </p>
+          {selected.lines?.map((line, index) => (
+            <p key={index}>
+              {line.description} · {line.quantity}
+              {line.unit_minor !== undefined ? ` × ${line.unit_minor}` : ""}
+            </p>
+          ))}
+          {selected.valid_through && (
+            <p>
+              {t("Valid through")}: {selected.valid_through}
+            </p>
+          )}
+          {selected.due_date && (
+            <p>
+              {t("Due date")}: {selected.due_date}
+            </p>
+          )}
+          {selected.invoice_id && (
+            <p>
+              {t("Linked invoice")}: {selected.invoice_id}
+            </p>
+          )}
+          {canWrite && selected.kind === "quote" && selected.revision !== undefined && (
+            <>
+              <label>
+                {t("Evidence")}
+                <input value={evidence} onChange={(e) => setEvidence(e.target.value)} />
+              </label>
+              <div className="customer-360-buttons">
+                {selected.status === "draft" && actions.includes("quote.update") && (
+                  <button type="button" onClick={() => start(selected)}>
+                    {t("Edit quote")}
+                  </button>
+                )}
+                {(selected.status === "draft"
+                  ? ["shared", "cancelled"]
+                  : selected.status === "shared"
+                    ? ["accepted", "declined", "cancelled"]
+                    : []
+                ).map(
+                  (state) =>
+                    actions.includes("quote.transition") && (
+                      <button
+                        key={state}
+                        type="button"
+                        disabled={mutation.busy}
+                        onClick={() => {
+                          const args = {
+                            customer_id: customerId,
+                            quote_id: selected.id,
+                            expected_revision: selected.revision!,
+                            state,
+                            ...(evidence.trim() ? { evidence: evidence.trim() } : {}),
+                          };
+                          setConfirmation({
+                            label: `${t("Confirm transition")}: ${t(state)}?`,
+                            apply: () => mutation.run("quote.transition", args),
+                          });
+                        }}
+                      >
+                        {t(state)}
+                      </button>
+                    ),
+                )}
+                {selected.status === "accepted" &&
+                  selected.version !== undefined &&
+                  page?.accounting.accounting_contact_id &&
+                  page.accounting.link_revision &&
+                  actions.includes("invoice.draft_from_quote") && (
+                    <button
+                      type="button"
+                      disabled={mutation.busy}
+                      onClick={() => {
+                        const args = {
+                          customer_id: customerId,
+                          quote_id: selected.id,
+                          quote_version: selected.version!,
+                          expected_link_revision: page.accounting.link_revision!,
+                        };
+                        setConfirmation({
+                          label: t(
+                            "Create an Accounting invoice draft from this accepted quote version?",
+                          ),
+                          apply: () => mutation.run("invoice.draft_from_quote", args),
+                        });
+                      }}
+                    >
+                      {t("Create invoice draft")}
+                    </button>
+                  )}
+              </div>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setSelected(null);
+              setConfirmation(null);
+            }}
+          >
+            {t("Close")}
+          </button>
+        </section>
+      )}
+      {confirmation && (
+        <div className="customer-360-buttons crm-sect">
+          <p role="alert">{confirmation.label}</p>
+          <button type="button" disabled={mutation.busy} onClick={() => void confirmation.apply()}>
+            {t("Confirm")}
+          </button>
+          <button type="button" onClick={() => setConfirmation(null)}>
+            {t("Cancel")}
+          </button>
+        </div>
+      )}
+      <p role="status">{mutation.message}</p>
+    </section>
+  );
+}

@@ -1,0 +1,38 @@
+{
+  "version": 13,
+  "operations": [
+    {
+      "op": "create_table",
+      "table": "quotes",
+      "columns": [
+        {"name": "customer_id", "type": "text", "nullable": false, "max_length": 128},
+        {"name": "version", "type": "integer", "nullable": false},
+        {"name": "status", "type": "text", "nullable": false, "enum": ["draft", "shared", "accepted", "declined", "cancelled"]},
+        {"name": "accepted_version", "type": "integer", "nullable": true, "default": null},
+        {"name": "accepted_digest", "type": "text", "nullable": true, "default": null, "max_length": 64}
+      ]
+    },
+    {"op": "create_index", "table": "quotes", "name": "quotes_customer_id", "columns": ["customer_id"], "unique": false},
+    {
+      "op": "create_table",
+      "table": "quote_versions",
+      "record_bytes": 65536,
+      "columns": [
+        {"name": "quote_id", "type": "text", "nullable": false, "max_length": 128},
+        {"name": "status", "type": "text", "nullable": false, "enum": ["draft", "shared", "accepted", "declined", "cancelled", "superseded"]},
+        {"name": "customer_id", "type": "text", "nullable": false, "max_length": 128},
+        {"name": "version", "type": "integer", "nullable": false},
+        {"name": "deal_id", "type": "text", "nullable": true, "default": null, "max_length": 128},
+        {"name": "title", "type": "text", "nullable": false, "max_length": 200},
+        {"name": "lines", "type": "json", "nullable": false},
+        {"name": "currency", "type": "text", "nullable": true, "default": null, "max_length": 3},
+        {"name": "valid_through", "type": "text", "nullable": true, "default": null, "max_length": 10},
+        {"name": "digest", "type": "text", "nullable": false, "max_length": 64},
+        {"name": "sharing_evidence", "type": "text", "nullable": true, "default": null, "max_length": 2000},
+        {"name": "acceptance_evidence", "type": "text", "nullable": true, "default": null, "max_length": 2000}
+      ]
+    },
+    {"op": "create_index", "table": "quote_versions", "name": "quote_versions_quote_version", "columns": ["quote_id", "version"], "unique": true},
+    {"op": "create_index", "table": "quote_versions", "name": "quote_versions_customer_id", "columns": ["customer_id"], "unique": false}
+  ]
+}

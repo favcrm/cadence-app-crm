@@ -269,6 +269,25 @@ export function fixtureCall(verb: string, args: Record<string, unknown>): unknow
         ...(recordAccess === "read" || recordAccess === "write" ? { record_access: { create_id: "host" } } : {}) };
     }
     case "records.show": {
+      if (typeof args.crm_operation === "string" && args.crm_args && typeof args.crm_args === "object") {
+        // This inspector renders the real screen against declared, offline fixtures.
+        const request = args.crm_args as Record<string, unknown>;
+        const customer = records.find((row) => row.id === request.customer_id) ?? missing();
+        const events = noteRows.filter((row) => row.profile.customer_id === customer.id && row.profile.archived_at === null).map((row) => ({
+          event_id: `fixture-${row.id}`, customer_id: customer.id, kind: "note",
+          occurred_at: 1796032800, actor: "Fixture operator", origin: "fixture",
+          summary: row.profile.body, subject_ref: { kind: "note", id: row.id },
+        }));
+        if (args.crm_operation === "source.show") return { revision: customer.revision, record_origin: null, acquisition: null };
+        if (args.crm_operation === "timeline.list") {
+          const kinds = request.kinds;
+          return { events: Array.isArray(kinds) ? events.filter((event) => kinds.includes(event.kind)) : events,
+            next_cursor: null, coverage: [{ source: "notes", state: "partial" }, { source: "accounting", state: "not_connected" }] };
+        }
+        if (args.crm_operation === "timeline.show") return { event: events.find((event) => event.event_id === request.event_id) ?? missing() };
+        if (args.crm_operation === "documents.list") return { documents: [], next_cursor: null, accounting: { state: "not_connected" } };
+        return missing();
+      }
       if (args.table === "notes") {
         return { record: noteRows.find((r) => r.id === args.record_id) ?? missing() };
       }
