@@ -152,21 +152,39 @@ function CustomerList({
   const [initialParams] = useState(() => readQueryParams(routeParams));
   const [query, setQuery] = useState(initialList?.query ?? initialParams.q);
   const [committed, setCommitted] = useState(initialList?.committed ?? initialParams.q);
+  const [tagFilter, setTagFilter] = useState(initialList?.tagFilter ?? "");
   const [cursors, setCursors] = useState<string[]>(initialList?.cursors ?? []);
   const [page, setPage] = useState(initialList?.page ?? 0);
   const cursor = page > 0 ? cursors[page - 1] : undefined;
-  const queryState = useCrmQuery(scope, "records.list", { query: committed || undefined, limit: LIST_PAGE_SIZE, cursor }, parseRecordList);
+  const criteria = {
+    query: committed || undefined,
+    filters: tagFilter ? [{ field: "tags", op: "has" as const, value: tagFilter }] : undefined,
+    limit: LIST_PAGE_SIZE,
+  };
+  const queryState = useCrmQuery(scope, "records.list", { ...criteria, cursor }, parseRecordList);
   const records = queryState.data?.records ?? NO_RECORDS;
   const truncated = queryState.data?.truncated ?? false;
   const nextCursor = queryState.data?.nextCursor ?? null;
   const total = queryState.data?.total ?? null;
   const totalPages = total === null ? undefined : Math.max(1, Math.ceil(total / LIST_PAGE_SIZE));
   const { loading, error } = queryState;
+  // The bridge reports unsupported filters and transient host failures as the same refusal.
+  const tagFilterRefused = tagFilter !== "" && queryState.failure instanceof ApiError &&
+    queryState.failure.code === "failed";
   const pagingBusy = loading || queryState.updating || query.trim() !== committed;
   const [jumping, setJumping] = useState<number | null>(null);
   const [jumpError, setJumpError] = useState<string | null>(null);
   const jumpRef = useRef(0);
   useEffect(() => () => { jumpRef.current += 1; }, []);
+  const changeTagFilter = (tag: string) => {
+    if (tag === tagFilter) return;
+    jumpRef.current += 1;
+    setJumping(null);
+    setJumpError(null);
+    setCursors([]);
+    setPage(0);
+    setTagFilter(tag);
+  };
   // A cursor list can only move forward in one-page reads. Selecting a page
   // whose cursor is unknown walks the chain from the furthest known page,
   // keeping every cursor it learns so a later jump is instant. The current
@@ -188,7 +206,7 @@ function CustomerList({
         const last = known.length;
         const lastInput = known[last - 1];
         if (lastInput === undefined) throw new Error(t("Could not load that page."));
-        const receipt = await hostActions.list(scope, { query: committed || undefined, limit: LIST_PAGE_SIZE, cursor: lastInput });
+        const receipt = await hostActions.list(scope, { ...criteria, cursor: lastInput });
         if (jumpRef.current !== id) return;
         cursor = receipt.nextCursor;
         have = last + 1;
@@ -197,7 +215,7 @@ function CustomerList({
         if (cursor === null) throw new Error(t("Could not load that page."));
         known[have - 1] = cursor;
         if (have === target) break;
-        const receipt = await hostActions.list(scope, { query: committed || undefined, limit: LIST_PAGE_SIZE, cursor });
+        const receipt = await hostActions.list(scope, { ...criteria, cursor });
         if (jumpRef.current !== id) return;
         cursor = receipt.nextCursor;
         have += 1;
@@ -211,10 +229,8 @@ function CustomerList({
       if (jumpRef.current === id) setJumping(null);
     }
   };
-  // Filters and selection act on the rows already read (this page);
-  // the server search stays the only whole-list narrowing.
+  // Email consent narrows this page only; tags and search filter before paging.
   const [consentFilter, setConsentFilter] = useState(initialList?.consentFilter ?? "");
-  const [tagFilter, setTagFilter] = useState(initialList?.tagFilter ?? "");
   useRouteParamSync<QueryParams>({ q: committed }, readQueryParams, queryPatch, (next) => {
     jumpRef.current += 1; setJumping(null);
     setQuery(next.q); setCommitted(next.q); setCursors([]); setPage(0);
@@ -225,13 +241,8 @@ function CustomerList({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [importOpen, setImportOpen] = useState(false);
   const [importBanner, setImportBanner] = useState<string | null>(null);
-  const shown = records.filter((r) => {
-    const v = viewProfile(r.profile);
-    return (
-      (consentFilter === "" || v.consentEmail === consentFilter) &&
-      (tagFilter === "" || v.tags.includes(tagFilter))
-    );
-  });
+  const shown = consentFilter === "" ? records
+    : records.filter((r) => viewProfile(r.profile).consentEmail === consentFilter);
   // Selection never outlives the rows it named.
   useEffect(() => {
     setSelected(new Set());
@@ -299,21 +310,23 @@ function CustomerList({
             title={t("Search by name, email or tag")}
           />
         </div>
-        {viewer.operator === true && (
-          <div className="crm-filters" role="group" aria-label={t("Filter customers on this page")}>
-            <Select
-              value={consentFilter}
-              onChange={setConsentFilter}
-              options={[
-                { value: "", label: t("Email consent: any") },
-                { value: "granted", label: "Granted" },
-                { value: "unknown", label: "Unknown" },
-                { value: "denied", label: "Withdrawn" },
-              ]}
-              aria-label={t("Filter by email consent")}
-            />
+        {(viewer.operator === true || tagFilter !== "") && (
+          <div className="crm-filters" role="group" aria-label={t("Filter customers")}>
+            {viewer.operator === true && (
+              <Select
+                value={consentFilter}
+                onChange={setConsentFilter}
+                options={[
+                  { value: "", label: t("Email consent: any") },
+                  { value: "granted", label: "Granted" },
+                  { value: "unknown", label: "Unknown" },
+                  { value: "denied", label: "Withdrawn" },
+                ]}
+                aria-label={t("Filter by email consent")}
+              />
+            )}
             {tagFilter !== "" && (
-              <button type="button" className="chip crm-chip-on" onClick={() => setTagFilter("")} aria-label={t("Clear tag filter {tag}").replace("{tag}", () => tagFilter)}>
+              <button type="button" className="chip crm-chip-on" onClick={() => changeTagFilter("")} aria-label={t("Clear tag filter {tag}").replace("{tag}", () => tagFilter)}>
                 {t("tag")}: {tagFilter} ✕
               </button>
             )}
@@ -376,16 +389,27 @@ function CustomerList({
         <Loading>{t("Reading customers…")}</Loading>
       )}
       {viewer.operator && error !== null && !loading && (
-        <ErrorNotice onRetry={() => void queryState.store.refresh()}>{error}</ErrorNotice>
+        <ErrorNotice onRetry={() => void queryState.store.refresh()}>
+          {tagFilterRefused ? (
+            <>
+              {t("The board could not apply the tag filter.")}{" "}
+              <button type="button" className="lnk" onClick={() => changeTagFilter("")}>
+                {t("Clear tag filter")}
+              </button>
+            </>
+          ) : error}
+        </ErrorNotice>
       )}
       {viewer.operator && error === null && !loading && records.length === 0 && (
         <EmptyState
           name="customers"
-          title={t(committed === "" ? "No customers yet" : "No customers match this search")}
+          title={tagFilter ? t("No customers match the current filters") : t(committed === "" ? "No customers yet" : "No customers match this search")}
         >
-          {committed === ""
-            ? viewer.canvas ? t("Only real server rows appear here.") : t("Create the first record with New customer. Only real server rows appear here.")
-            : t("Clear the search to see every record.")}
+          {tagFilter
+            ? committed ? t("Clear the tag filter or change your search.") : t("Clear the tag filter to see all customers.")
+            : committed === ""
+              ? viewer.canvas ? t("Only real server rows appear here.") : t("Create the first record with New customer. Only real server rows appear here.")
+              : t("Clear the search to see every record.")}
         </EmptyState>
       )}
       <span role="status"><QueryRefresh updating={queryState.updating} /></span>
@@ -473,7 +497,7 @@ function CustomerList({
                     <>
                       <span className="crm-chips crm-tags-full">
                         {tags.map((tag) => (
-                          <button key={tag} type="button" className="chip" title={`${t("Filter by tag")} ${tag}`} onClick={() => setTagFilter(tag)}>
+                          <button key={tag} type="button" className="chip" title={`${t("Filter by tag")} ${tag}`} onClick={() => changeTagFilter(tag)}>
                             {tag}
                           </button>
                         ))}

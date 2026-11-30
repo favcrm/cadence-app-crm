@@ -113,8 +113,28 @@ const contents: Content[] = [{ campaign_id: "welcome", name: "Welcome — fixtur
  *  `?create=uncertain` simulates a lost response after creating a fixture.
  *  `?history=truncated` reports that earlier record changes are unavailable;
  *  `?history=paged` supplies synthetic paged activity for Ada.
- *  `?history=access-changed` also refuses the earlier page and first fresh read. */
+ *  `?history=access-changed` also refuses the earlier page and first fresh read.
+ *  `?customers=tag-filter` adds enough synthetic customers to page exact tag matches.
+ *  `?customers=legacy-tags` returns the older host's bridged refusal for exact tag reads.
+ *  `?customers=tag-retry` returns the same refusal once, then supports the filter. */
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+const legacyTags = params.get("customers") === "legacy-tags";
+let refuseNextTagRead = params.get("customers") === "tag-retry";
+if (params.get("customers") === "tag-filter") {
+  const base = records[0]!;
+  for (let i = 1; i <= 24; i++) {
+    records.push({
+      ...base,
+      id: `tag-example-${i}`,
+      profile: {
+        ...base.profile,
+        display_name: `Tag Example ${i}`,
+        email: null,
+        tags: [i === 1 ? "vip-lounge" : i === 2 ? "VIP" : "vip"],
+      },
+    });
+  }
+}
 const historyMode = params.get("history");
 const hasPagedHistory = historyMode === "paged" || historyMode === "access-changed";
 let refuseNextCustomerRead = false;
@@ -230,7 +250,16 @@ export function fixtureCall(verb: string, args: Record<string, unknown>): unknow
         return { records: page, total: rows.length, truncated, next_cursor: truncated ? page.at(-1)!.id : null };
       }
       const query = typeof args.query === "string" ? args.query.toLowerCase() : "";
-      const rows = records.filter(r => `${r.profile.display_name} ${r.profile.email ?? ""} ${r.profile.tags.join(" ")}`.toLowerCase().includes(query));
+      const filters = Array.isArray(args.filters) ? (args.filters as Array<{ field?: unknown; op?: unknown; value?: unknown }>) : [];
+      const tag = filters.find(f => f.field === "tags" && f.op === "has")?.value;
+      if (typeof tag === "string" && (legacyTags || refuseNextTagRead)) {
+        refuseNextTagRead = false;
+        throw new ApiError("Cadence refused this request. Inspect fresh status before retrying an effect.", 400, { code: "failed" });
+      }
+      const rows = records.filter(r =>
+        (typeof tag !== "string" || r.profile.tags.includes(tag)) &&
+        `${r.profile.display_name} ${r.profile.email ?? ""} ${r.profile.tags.join(" ")}`.toLowerCase().includes(query),
+      );
       const start = args.cursor === undefined ? 0 : rows.findIndex(row => row.id === args.cursor) + 1;
       if (args.cursor !== undefined && start === 0) missing();
       const limit = typeof args.limit === "number" ? Math.max(1, Math.min(100, args.limit)) : 20;
