@@ -6,7 +6,7 @@ import { assertCurrentScope,requireOperation,type DisplayScope } from "./scope";
 type Bag = Record<string, unknown>;
 type CsvDecision = { row: number; action: string; expected_revision?: number };
 export type Base = { mode: "all" } | { mode: "segment"; segment_id: string } | { mode: "custom"; customer_ids: string[] };
-export interface RecordFilter { field: string; op: "eq" | "contains" | "prefix" | "gte" | "lte" | "in"; value: unknown }
+export interface RecordFilter { field: string; op: "eq" | "contains" | "prefix" | "gte" | "lte" | "in" | "has"; value: unknown }
 export interface RecordSort { field: string; direction?: "asc" | "desc" }
 export interface CallArgs {
   "records.list": {

@@ -1,5 +1,5 @@
 import { ApiError } from "@cadence/screen-ui";
-import { serviceCall } from "../../bridge/services";
+import { serviceCall, type RecordFilter } from "../../bridge/services";
 
 /**
  * Typed host action client for installed-App record screens (CAD-802).
@@ -21,6 +21,7 @@ import { serviceCall } from "../../bridge/services";
  *  in this peer request — so no customer content lands in history. */
 export interface ListOptions {
   query?: string;
+  filters?: RecordFilter[];
   limit?: number;
   cursor?: string;
 }

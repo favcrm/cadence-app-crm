@@ -63,13 +63,15 @@ The assistant opens one with
 `canvas_open {app:"crm", view:"customers", params:{q:"vip"}}`.
 The screens read `route.params` when they open: a value the list cannot use (an unknown
 `consent`, text over 200 characters, a bad id) is ignored and the default stays, and without
-params the list is as it was. When the user changes a filter it is written back with
+params the list is as it was. Search changes are written back with
 `screen.route.patch {params}` so the link and canvas title follow; choosing another section
-clears the params. The host's `records.list` takes only `query`, `limit` and `cursor`, so the list's consent,
-source and tag filters narrow the loaded page only and are not params (a known gap until a
-server-side field filter exists; `q` already matches tags). There is no sort, status or segment
-filter on Customers and none on Campaigns, so none is declared. No storage migration, write or new required host capability
-beyond `screen-route-params.v1`. CI checks the bundle with Cadence `v0.5.1`, the first release
+clears the params. Click a customer tag to filter the full list by that exact,
+case-sensitive tag. General search and the tag filter can be combined. The tag
+filter stays out of the URL and requires a hosted runtime supporting
+`records.list` with `op: "has"`. The email consent filter still narrows only
+the loaded page. There is no sort, status or segment filter on Customers
+and none on Campaigns, so none is declared. No storage migration or write
+support is needed. CI checks the bundle with Cadence `v0.5.1`, the first release
 whose checker admits screen `views`; the publish workflow's `CADENCE_TARGET_VERSION` must be
 `v0.5.1` or later before a release carrying them is tagged. The preview opens a route with
 `?section=customers&p.q=vip`.

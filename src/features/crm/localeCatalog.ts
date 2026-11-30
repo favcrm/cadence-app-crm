@@ -116,7 +116,7 @@ export const zhTW: Record<string, string> = {
   "No customers match this search": "沒有符合此搜尋條件的客戶",
   "Create the first record with New customer. Only real server rows appear here.": "使用「新增客戶」建立第一筆記錄。此處僅顯示伺服器中的實際記錄。",
   "Clear the search to see every record.": "清除搜尋即可查看所有記錄。",
-  "Filter customers on this page": "篩選此頁客戶",
+  "Filter customers": "篩選客戶",
   "Email consent: any": "電子郵件同意：不限",
   "Filter by email consent": "依電子郵件同意篩選",
   "selected": "已選取",
