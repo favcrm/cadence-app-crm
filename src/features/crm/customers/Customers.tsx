@@ -1,9 +1,10 @@
 import { useLocale } from "../locale";
 import { ApiError,Button,DataTable,Detail,EmptyState,ErrorNotice,Field,Loading,Notice,Resource,Select,useQuery } from "@cadence/screen-ui";
-import { useEffect,useMemo,useRef,useState,type MouseEvent } from "react";
+import { useEffect,useRef,useState } from "react";
 import FrameDrawer from "../FrameDrawer";
 import ImportCsvDrawer from "./ImportCsvDrawer";
 import MergeCustomerDrawer from "./MergeCustomerDrawer";
+import { CustomerActivity, CustomerDocuments, CustomerSource, useCustomer360Mutation } from "./Customer360";
 import WorkspaceTabs from "../WorkspaceTabs";
 import { onScopeRetired } from "../../../bridge/scope";
 import { readCustomerList,useListMemory } from "../listMemory";
@@ -11,7 +12,6 @@ import { hasParams,queryPatch,readQueryParams,type QueryParams } from "../../../
 import { useRouteParams,useRouteParamSync } from "../useRouteParams";
 import ListPager, { LIST_PAGE_SIZE } from "../ListPager";
 import {
-activityItems,
 buildConsentChange,
 buildCreateProvenance,
 buildCustomerProfile,
@@ -33,7 +33,7 @@ type CustomerFormFields,
 import { changeCustomerCustomFields, readCustomerCustomFields, type CustomerCustomFieldForm, type CustomerCustomFieldType } from "../customerCustomFields";
 import { QueryRefresh,useCrmQuery } from "../resources";
 import { isDefiniteCreateRefusal } from "../hostErrors";
-import { appendHistoryPage,DEAL_STAGES,hostActions,parseRecordList,TOUCHPOINT_CHANNELS,type ConsentMethod,type ConsentProvenance,type CustomerNoteRecord,type DealRecord,type DealStage,type HostRecord,type HostScope,type TaskRecord,type TouchpointChannel,type TouchpointDirection,type TouchpointRecord } from "../hostActions";
+import { DEAL_STAGES,hostActions,parseRecordList,type ConsentMethod,type ConsentProvenance,type DealRecord,type DealStage,type HostRecord,type HostScope,type TaskRecord } from "../hostActions";
 import { canEditCustomer, type Viewer } from "../viewer";
 
 /**
@@ -1079,6 +1079,7 @@ const CUSTOMER_TABS = [
   { id: "deals", label: "Deals" },
   { id: "tasks", label: "Tasks" },
   { id: "activity", label: "Activity" },
+  { id: "documents", label: "Documents" },
   { id: "fields", label: "Fields" },
   { id: "access", label: "Access" },
 ] as const;
@@ -1103,14 +1104,15 @@ function CustomerWorkspace({
   onClose: () => void;
   onMerged: (targetId: string) => void;
 }) {
-  const { t, formatDate } = useLocale();
+  const { t } = useLocale();
+  const customer360Actions = ["source.set", "note.create", "note.archive", "activity.log", "task.create", "task.update", "quote.create", "quote.update", "quote.transition", "accounting.link", "invoice.draft_from_quote"];
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [activeTab, setActiveTab] = useState<CustomerTab>("overview");
+  const [copyMessage, setCopyMessage] = useState("");
   const openTab = (tab: CustomerTab) => {
     setActiveTab(tab);
     headingRef.current?.ownerDocument.getElementById(`${CUSTOMER_TAB_PREFIX}-tab-${tab}`)?.focus();
   };
-  const [selectedActivity, setSelectedActivity] = useState<{ key: string; record: HostRecord } | null>(null);
   useEffect(() => { headingRef.current?.focus({ preventScroll: true }); }, [recordId]);
   // The profile is private. This pane is keyed by mount and record, and
   // never imports a prior pane's cache or the host's pushed observations.
@@ -1119,43 +1121,16 @@ function CustomerWorkspace({
     { discardOnError: customerAccessRefused },
   ));
   const { data, error, inFlight } = useQuery(recordStore);
-  const latestRecord = useRef<HostRecord | null>(null);
-  latestRecord.current = data;
-  const historyRequest = useRef(0);
-  const activityListRef = useRef<HTMLOListElement>(null);
-  const historyKeyboardTrigger = useRef<{ element: HTMLElement; previous: Set<string> } | null>(null);
-  const [olderHistory, setOlderHistory] = useState<{ base: HostRecord; value: HostRecord } | null>(null);
-  const [historyBusy, setHistoryBusy] = useState(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const [historyAnnouncement, setHistoryAnnouncement] = useState("");
-  const [historyAccessLost, setHistoryAccessLost] = useState(false);
+  const [accessLost, setAccessLost] = useState(false);
+  const accessBlocked = useRef(false);
   const writeFence = useRef(0);
   const editOpener = useRef<{ element: HTMLElement | null; tab: CustomerTab } | null>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const previousMode = useRef("view");
   useEffect(() => () => {
-    historyRequest.current += 1;
     writeFence.current += 1;
     recordStore.pause();
   }, [recordStore]);
-  useEffect(() => {
-    historyRequest.current += 1;
-    setOlderHistory(null);
-    setHistoryBusy(false);
-    setHistoryError(null);
-    setHistoryAnnouncement("");
-    historyKeyboardTrigger.current = null;
-    if (data !== null) setHistoryAccessLost(false);
-  }, [data]);
-  useEffect(() => {
-    const trigger = historyKeyboardTrigger.current;
-    if (olderHistory && trigger && (document.activeElement === trigger.element || document.activeElement === document.body)) {
-      const firstAdded = [...(activityListRef.current?.querySelectorAll<HTMLButtonElement>("[data-activity-key]") ?? [])]
-        .find((button) => !trigger.previous.has(button.dataset.activityKey ?? ""));
-      (firstAdded ?? activityListRef.current)?.focus();
-    }
-    historyKeyboardTrigger.current = null;
-  }, [olderHistory]);
   const canWrite = canEditCustomer(viewer, data);
   const [mode, setMode] = useState<"view" | "edit" | "consent" | "contact" | "custom">("view");
   const [editRecord, setEditRecord] = useState<HostRecord | null>(null);
@@ -1164,19 +1139,10 @@ function CustomerWorkspace({
   const record = data === null ? null : mode === "view" ? data : editRecord;
   const [pending, setPending] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [notes, setNotes] = useState<CustomerNoteRecord[]>([]);
-  const [notesUnsupported, setNotesUnsupported] = useState(false);
-  const [notesError, setNotesError] = useState<string | null>(null);
-  const [noteDraft, setNoteDraft] = useState("");
-  const [notePending, setNotePending] = useState(false);
-  const [noteFormError, setNoteFormError] = useState<string | null>(null);
-  const [confirmArchiveId, setArchiveConfirmId] = useState<string | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [deals, setDeals] = useState<DealRecord[]>([]);
-  const dealTitles = useMemo(() => new Map(deals.map((deal) => [deal.id, deal.title])), [deals]);
   const [nextDealCursor, setNextDealCursor] = useState<string | null>(null);
   const [dealsLoading, setDealsLoading] = useState(false);
-  const [resolvedDealTitles, setResolvedDealTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [dealsError, setDealsError] = useState<string | null>(null);
   const [dealTitleDraft, setDealTitleDraft] = useState("");
   const [dealAmountDraft, setDealAmountDraft] = useState("0");
@@ -1189,18 +1155,40 @@ function CustomerWorkspace({
   const [taskDueDraft, setTaskDueDraft] = useState("");
   const [taskPending, setTaskPending] = useState(false);
   const [taskFormError, setTaskFormError] = useState<string | null>(null);
-  const [touchpoints, setTouchpoints] = useState<TouchpointRecord[]>([]);
-  const [touchpointsError, setTouchpointsError] = useState<string | null>(null);
-  const [tpChannel, setTpChannel] = useState<TouchpointChannel>("note");
-  const [tpDirection, setTpDirection] = useState<TouchpointDirection>("outbound");
-  const [tpDeal, setTpDeal] = useState<DealRecord | null>(null);
-  const selectedDeal = tpDeal?.customerId === recordId ? tpDeal : null;
-  const [tpSummary, setTpSummary] = useState("");
-  const [tpPending, setTpPending] = useState(false);
-  const [tpFormError, setTpFormError] = useState<string | null>(null);
-  const notesRequest = useRef(0);
   const dealsRequest = useRef(0);
-  const touchpointsRequest = useRef(0);
+  const tasksRequest = useRef(0);
+  const onAccessLost = () => {
+    accessBlocked.current = true;
+    taskMutation.reset();
+    writeFence.current++;
+    dealsRequest.current++;
+    tasksRequest.current++;
+    recordStore.reset();
+    setAccessLost(true);
+    setMode("view");
+    setEditRecord(null);
+    setMergeOpen(false);
+    setPending(false);
+    setFormError(null);
+    setDeals([]);
+    setNextDealCursor(null);
+    setDealsLoading(false);
+    setDealsError(null);
+    setTasks([]);
+    setTasksError(null);
+    setDealTitleDraft("");
+    setTaskTitleDraft("");
+    setDealAmountDraft("0");
+    setDealStageDraft("lead");
+    setDealPending(false);
+    setDealFormError(null);
+    setTaskDueDraft("");
+    setTaskPending(false);
+    setTaskFormError(null);
+    setContactIndex(null);
+    setCustomKey(null);
+    setCopyMessage("");
+  };
   const loadDeals = (cursor?: string) => {
     const req = ++dealsRequest.current;
     setDealsLoading(true);
@@ -1221,103 +1209,39 @@ function CustomerWorkspace({
       })
       .finally(() => { if (req === dealsRequest.current) setDealsLoading(false); });
   };
-  const refreshTouchpoints = () => {
-    const req = ++touchpointsRequest.current;
-    setTouchpointsError(null);
-    void hostActions.listTouchpoints(scope, recordId)
-      .then((rows) => { if (req === touchpointsRequest.current) setTouchpoints(rows); })
-      .catch((err: unknown) => {
-        if (req !== touchpointsRequest.current) return;
-        if (err instanceof ApiError && (err.status === 400 || err.status === 404)) setTouchpoints([]);
-        else setTouchpointsError(friendlyError(err));
-      });
-  };
   const refreshRelated = () => {
+    if (accessBlocked.current) return;
     loadDeals();
-    refreshTouchpoints();
     setTasksError(null);
+    const req = ++tasksRequest.current;
     void hostActions.listTasks(scope, { customerId: recordId, limit: 100 })
-      .then((res) => setTasks(res.tasks))
+      .then((res) => { if (req === tasksRequest.current) setTasks(res.tasks); })
       .catch((err: unknown) => {
+        if (req !== tasksRequest.current) return;
         if (err instanceof ApiError && (err.status === 400 || err.status === 404)) setTasks([]);
         else setTasksError(friendlyError(err));
       });
   };
-  const refreshNotes = () => {
-    const req = ++notesRequest.current;
-    setNotesError(null);
-    void hostActions.listNotes(scope, recordId)
-      .then((rows) => {
-        if (notesRequest.current !== req) return;
-        setNotes(rows);
-        setNotesUnsupported(false);
-      })
-      .catch((err: unknown) => {
-        if (notesRequest.current !== req) return;
-        if (err instanceof ApiError && (err.status === 400 || err.status === 404)) {
-          setNotes([]);
-          setNotesUnsupported(true);
-        } else {
-          setNotesError(friendlyError(err));
-        }
-      });
-  };
+  const taskMutation = useCustomer360Mutation(scope, refreshRelated, onAccessLost);
   useEffect(() => {
     setMode("view");
     setMergeOpen(false);
     setEditRecord(null);
     setFormError(null);
-    setNoteDraft("");
-    setNoteFormError(null);
-    setArchiveConfirmId(null);
-    setNotes([]);
-    setNotesUnsupported(false);
-    setNotesError(null);
     setDeals([]);
-    setResolvedDealTitles(new Map());
     setNextDealCursor(null);
     setDealsLoading(false);
     setTasks([]);
-    setTouchpoints([]);
-    setTpDeal(null);
   }, [recordId, scope]);
   useEffect(() => {
     if (viewer.operator === true && data !== null) {
-      refreshNotes();
       refreshRelated();
     }
     return () => {
-      notesRequest.current += 1;
       dealsRequest.current += 1;
-      touchpointsRequest.current += 1;
+      tasksRequest.current += 1;
     };
   }, [recordId, scope, viewer.operator, data !== null]);
-  useEffect(() => {
-    if (activeTab !== "activity" || dealsLoading) return;
-    const missing = new Set<string>();
-    for (const row of touchpoints) {
-      if (row.dealId && !dealTitles.has(row.dealId)) missing.add(row.dealId);
-    }
-    if (missing.size === 0) return;
-    let current = true;
-    const resolveTitles = async () => {
-      const ids = [...missing];
-      const titles = new Map<string, string>();
-      // The record service cannot filter by its host-owned ID column. Resolve
-      // distinct off-page links directly, in small groups, only in Activity.
-      for (let index = 0; current && index < ids.length; index += 4) {
-        const results = await Promise.allSettled(ids.slice(index, index + 4).map((id) => hostActions.showDeal(scope, id)));
-        for (const result of results) {
-          if (result.status === "fulfilled" && result.value.customerId === recordId) {
-            titles.set(result.value.id, result.value.title);
-          }
-        }
-      }
-      if (current) setResolvedDealTitles(titles);
-    };
-    void resolveTitles();
-    return () => { current = false; };
-  }, [activeTab, dealTitles, dealsLoading, recordId, scope, touchpoints]);
   useEffect(() => {
     const wasEditing = previousMode.current !== "view";
     previousMode.current = mode;
@@ -1345,56 +1269,12 @@ function CustomerWorkspace({
   const view = record ? viewProfile(record.profile) : null;
   const contacts = record ? readCustomerContacts(record.profile) : null;
   const customFields = record ? readCustomerCustomFields(record.profile) : null;
-  const activityRecord = olderHistory?.base === record ? olderHistory.value : record;
-  const timeline = activityRecord ? activityItems(activityRecord, t) : [];
 
   const initials = view
     ? view.displayName.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("")
     : "";
-  const reload = () => { void recordStore.refresh(); };
-  const ready = error === null && !historyAccessLost && viewer.operator === true && record !== null && view !== null;
-  const activity = selectedActivity?.record === record
-    ? timeline.find((item) => item.key === selectedActivity.key)
-    : undefined;
-  const loadOlder = (event: MouseEvent<HTMLButtonElement | HTMLAnchorElement>) => {
-    if (mode !== "view" || !record || !activityRecord?.historyNextCursor || historyBusy) return;
-    const base = record;
-    const page = activityRecord;
-    historyKeyboardTrigger.current = event.detail === 0
-      ? { element: event.currentTarget, previous: new Set(timeline.map((item) => item.key)) }
-      : null;
-    const request = ++historyRequest.current;
-    setHistoryBusy(true);
-    setHistoryError(null);
-    setHistoryAnnouncement("");
-    void hostActions.show(scope, recordId, page.historyNextCursor)
-      .then((next) => {
-        if (historyRequest.current !== request || latestRecord.current !== base) return;
-        setOlderHistory({ base, value: appendHistoryPage(page, next) });
-        setHistoryAnnouncement(t("Earlier activity loaded."));
-      })
-      .catch((error: unknown) => {
-        if (historyRequest.current !== request || latestRecord.current !== base) return;
-        historyKeyboardTrigger.current = null;
-        if (customerAccessRefused(error)) {
-          historyRequest.current += 1;
-          setHistoryBusy(false);
-          setOlderHistory(null);
-          setSelectedActivity(null);
-          setMode("view");
-          setEditRecord(null);
-          writeFence.current += 1;
-          setPending(false);
-          recordStore.reset();
-          setHistoryAccessLost(true);
-        } else {
-          setHistoryError(t("Could not load earlier activity. Reload the customer and try again."));
-        }
-      })
-      .finally(() => {
-        if (historyRequest.current === request) setHistoryBusy(false);
-      });
-  };
+  const reload = () => { accessBlocked.current = false; setAccessLost(false); void recordStore.refresh(); };
+  const ready = !accessLost && error === null && viewer.operator === true && record !== null && view !== null;
   const openContact = (index: number | null) => {
     rememberEditOpener();
     setEditRecord(record);
@@ -1409,29 +1289,6 @@ function CustomerWorkspace({
     setFormError(null);
     setMode("custom");
   };
-  const when = (at: number, withTime = false) => {
-    const time = at * 1000;
-    return Number.isFinite(time) && !Number.isNaN(new Date(time).getTime())
-      ? formatDate(time, withTime ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium" })
-      : t("Not recorded");
-  };
-  const activityRow = (item: (typeof timeline)[number], source: "timeline" | "recent") => (
-    <li key={item.key}>
-      <button
-        type="button"
-        className="customer-activity-row"
-        data-activity-key={source === "timeline" ? item.key : undefined}
-        aria-haspopup="dialog"
-        onClick={() => { if (record) setSelectedActivity({ key: item.key, record }); }}
-      >
-        <span className="customer-activity-copy">
-          <span>{item.text}</span>
-          <span className="num text-micro text-ink-500">{when(item.at)}</span>
-        </span>
-        <span aria-hidden="true">›</span>
-      </button>
-    </li>
-  );
   const panels = ready && record !== null && view !== null ? {
     overview: (
       <div className="customer-workspace-grid">
@@ -1500,13 +1357,12 @@ function CustomerWorkspace({
             <h4>{t("Recent activity")}</h4>
             <Button size="sm" onClick={() => openTab("activity")}>{t("View all activity")}</Button>
           </div>
-          {timeline.length > 0 ? (
-            <ol className="crm-timeline" aria-label={t("Recent activity")}>
-              {timeline.slice(0, 2).map((item) => activityRow(item, "recent"))}
-            </ol>
-          ) : (
-            <p className="text-secondary text-ink-400">{t(record.recordAccess ? "No visible activity." : "No activity recorded yet.")}</p>
-          )}
+          <p className="text-secondary text-ink-400">{t("Open Activity to see available history and coverage.")}</p>
+          <div className="customer-section-heading">
+            <h4>{t("Documents")}</h4>
+            <Button size="sm" onClick={() => openTab("documents")}>{t("View quotes and invoices")}</Button>
+          </div>
+          <p className="text-secondary text-ink-400">{t("Quotes are managed in CRM. Invoices belong to Accounting.")}</p>
         </aside>
       </div>
     ),
@@ -1571,6 +1427,7 @@ function CustomerWorkspace({
               ))}
             </ul>
           )}
+        {nextDealCursor && <Button size="sm" loading={dealsLoading} disabled={dealsLoading} onClick={() => loadDeals(nextDealCursor)}>{t("Load more deals")}</Button>}
       </section>
     ),
     tasks: (
@@ -1585,10 +1442,8 @@ function CustomerWorkspace({
               if (!trimmed) { setTaskFormError(t("Task title is required.")); return; }
               setTaskPending(true);
               setTaskFormError(null);
-              void hostActions
-                .createTask(scope, { customerId: recordId, title: trimmed, dueAt: taskDueDraft.trim() || null })
-                .then(() => { setTaskTitleDraft(""); setTaskDueDraft(""); refreshRelated(); })
-                .catch((err: unknown) => setTaskFormError(friendlyError(err)))
+              void taskMutation.run("task.create", { customer_id: recordId, title: trimmed, ...(taskDueDraft ? { due_at: Math.floor(new Date(`${taskDueDraft}T00:00:00Z`).getTime() / 1000) } : {}) })
+                .then((applied) => { if (applied) { setTaskTitleDraft(""); setTaskDueDraft(""); } })
                 .finally(() => setTaskPending(false));
             }}
           >
@@ -1601,6 +1456,7 @@ function CustomerWorkspace({
               </Field>
             </div>
             {taskFormError && <ErrorNotice bare>{taskFormError}</ErrorNotice>}
+            <p role="status">{taskMutation.message}</p>
             <div>
               <Button type="submit" size="sm" variant="primary" loading={taskPending} disabled={taskPending || !taskTitleDraft.trim()}>
                 {t("Add task")}
@@ -1624,8 +1480,7 @@ function CustomerWorkspace({
                       disabled={taskPending}
                       onClick={() => {
                         setTaskPending(true);
-                        void hostActions.updateTask(scope, task.id, task.revision, { status: "done" })
-                          .then(() => refreshRelated())
+                        void taskMutation.run("task.update", { customer_id: recordId, task_id: task.id, expected_revision: task.revision, patch: { status: "done" } })
                           .finally(() => setTaskPending(false));
                       }}
                     >
@@ -1636,254 +1491,6 @@ function CustomerWorkspace({
               ))}
             </ul>
           )}
-      </section>
-    ),
-    activity: (
-      <section className="customer-activity-panel" aria-label={t("Activity")}>
-        <div className="crm-sect">
-          <h4>{t("Touchpoints")}</h4>
-          {canWrite && (
-            <form
-              className="grid gap-2 mb-3"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (tpPending) return;
-                const trimmed = tpSummary.trim();
-                if (!trimmed) { setTpFormError(t("Touchpoint summary is required.")); return; }
-                setTpPending(true);
-                setTpFormError(null);
-                try {
-                  if (selectedDeal) {
-                    const deal = await hostActions.showDeal(scope, selectedDeal.id).catch((error: unknown) => {
-                      if (error instanceof ApiError && error.status === 404) return null;
-                      throw error;
-                    });
-                    if (deal?.customerId !== recordId) {
-                      setTpFormError(t("That deal is no longer available for this customer. Choose another deal or No deal."));
-                      return;
-                    }
-                  }
-                  await hostActions.createTouchpoint(scope, {
-                    customerId: recordId,
-                    dealId: selectedDeal?.id,
-                    channel: tpChannel,
-                    direction: tpDirection,
-                    summary: trimmed,
-                  });
-                  setTpSummary("");
-                  setTpDeal(null);
-                  refreshTouchpoints();
-                } catch (err) {
-                  setTpFormError(friendlyError(err));
-                } finally {
-                  setTpPending(false);
-                }
-              }}
-            >
-              <div className="crm-field-row flex gap-2">
-                <Field label={t("Channel")} id="crm-tp-channel" className="crm-field">
-                  {(c) => (
-                    <Select
-                      {...c}
-                      value={tpChannel}
-                      onChange={(v) => setTpChannel(v as TouchpointChannel)}
-                      disabled={tpPending}
-                      options={TOUCHPOINT_CHANNELS.map((ch) => ({ value: ch, label: t(ch) }))}
-                    />
-                  )}
-                </Field>
-                <Field label={t("Direction")} id="crm-tp-dir" className="crm-field">
-                  {(c) => (
-                    <Select
-                      {...c}
-                      value={tpDirection}
-                      onChange={(v) => setTpDirection(v as TouchpointDirection)}
-                      disabled={tpPending}
-                      options={[
-                        { value: "outbound", label: t("Outbound") },
-                        { value: "inbound", label: t("Inbound") },
-                        { value: "internal", label: t("Internal") },
-                      ]}
-                    />
-                  )}
-                </Field>
-              </div>
-              {(deals.length > 0 || selectedDeal !== null) && (
-                <Field label={t("Deal (optional)")} id="crm-tp-deal" className="crm-field">
-                  {(c) => (
-                    <Select
-                      {...c}
-                      full
-                      value={selectedDeal?.id ?? ""}
-                      onChange={(id) => {
-                        setTpDeal(id === selectedDeal?.id ? selectedDeal : deals.find((deal) => deal.id === id) ?? null);
-                        setTpFormError(null);
-                      }}
-                      disabled={tpPending}
-                      options={[
-                        { value: "", label: t("No deal") },
-                        ...(selectedDeal && !dealTitles.has(selectedDeal.id) ? [{ value: selectedDeal.id, label: selectedDeal.title }] : []),
-                        ...deals.map((deal) => ({ value: deal.id, label: deal.title })),
-                      ]}
-                    />
-                  )}
-                </Field>
-              )}
-              {dealsError ? <ErrorNotice onRetry={() => loadDeals(nextDealCursor ?? undefined)}>{dealsError}</ErrorNotice>
-                : nextDealCursor && (
-                  <div>
-                    <Button type="button" size="sm" loading={dealsLoading} disabled={dealsLoading || tpPending} onClick={() => loadDeals(nextDealCursor)}>
-                      {t("Load more deals")}
-                    </Button>
-                  </div>
-                )}
-              <Field label={t("Interaction summary")} id="crm-tp-summary" className="crm-field">
-                {(c) => <input {...c} className="field" maxLength={2000} value={tpSummary} disabled={tpPending} onChange={(e) => { setTpSummary(e.target.value); setTpFormError(null); }} />}
-              </Field>
-              {tpFormError && <ErrorNotice bare>{tpFormError}</ErrorNotice>}
-              <div>
-                <Button type="submit" size="sm" loading={tpPending} disabled={tpPending || !tpSummary.trim()}>
-                  {t("Log touchpoint")}
-                </Button>
-              </div>
-            </form>
-          )}
-          {touchpointsError ? <ErrorNotice onRetry={refreshTouchpoints}>{touchpointsError}</ErrorNotice>
-            : touchpoints.length === 0 ? <p className="text-secondary text-ink-400">{t("No touchpoints recorded yet.")}</p>
-            : (
-              <ul className="customer-contacts" aria-label={t("Touchpoints")}>
-                {touchpoints.map((tp) => {
-                  const dealTitle = tp.dealId ? (dealTitles.get(tp.dealId) ?? resolvedDealTitles.get(tp.dealId)) : undefined;
-                  return (
-                    <li key={tp.id}>
-                      <div>
-                        <strong>{tp.channel} ({tp.direction})</strong>
-                        <p>{tp.summary}</p>
-                        {tp.dealId && (
-                          <p className="text-micro text-ink-500">
-                            {dealTitle ? `${t("Deal")}: ${dealTitle}` : t("Linked deal")}
-                          </p>
-                        )}
-                        <p className="num text-micro text-ink-500">{tp.occurredAt.slice(0, 10)}</p>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-        </div>
-        <div className="crm-sect">
-          <h4>{t("Notes")}</h4>
-          {canWrite && !notesUnsupported && (
-            <form
-              className="grid gap-2 mb-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const trimmed = noteDraft.trim();
-                if (trimmed.length === 0 || trimmed.length > 4000) {
-                  setNoteFormError(t("Note must be 1–4000 characters"));
-                  return;
-                }
-                setNotePending(true);
-                setNoteFormError(null);
-                void hostActions
-                  .createNote(scope, recordId, trimmed)
-                  .then(() => {
-                    setNoteDraft("");
-                    refreshNotes();
-                  })
-                  .catch((err: unknown) => setNoteFormError(friendlyError(err)))
-                  .finally(() => setNotePending(false));
-              }}
-            >
-              <Field label={t("Note text")} id="crm-note-body" className="crm-field">
-                {(c) => (
-                  <textarea
-                    {...c}
-                    className="field"
-                    rows={3}
-                    maxLength={4000}
-                    value={noteDraft}
-                    onChange={(e) => { setNoteDraft(e.target.value); setNoteFormError(null); }}
-                  />
-                )}
-              </Field>
-              {noteFormError && <ErrorNotice bare>{noteFormError}</ErrorNotice>}
-              <div>
-                <Button type="submit" size="sm" variant="primary" loading={notePending} disabled={notePending || !noteDraft.trim()}>
-                  {t("Save note")}
-                </Button>
-              </div>
-            </form>
-          )}
-          {notesUnsupported ? (
-            <p className="text-secondary text-ink-400">{t("Notes are unavailable on this board.")}</p>
-          ) : notesError ? (
-            <ErrorNotice onRetry={refreshNotes}>{notesError}</ErrorNotice>
-          ) : notes.length === 0 ? (
-            <p className="text-secondary text-ink-400">{t("No notes recorded yet.")}</p>
-          ) : (
-            <ul className="customer-contacts" aria-label={t("Notes")}>
-              {notes.map((note) => (
-                <li key={note.id}>
-                  <div>
-                    <p>{note.body}</p>
-                  </div>
-                  {canWrite && (confirmArchiveId === note.id ? (
-                    <div className="customer-remove-confirm">
-                      <p>{t("Archive this note?")}</p>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={notePending}
-                        onClick={() => {
-                          setNotePending(true);
-                          setNoteFormError(null);
-                          void hostActions
-                            .archiveNote(scope, note.id, note.revision)
-                            .then(() => {
-                              setArchiveConfirmId(null);
-                              refreshNotes();
-                            })
-                            .catch((err: unknown) => setNoteFormError(friendlyError(err)))
-                            .finally(() => setNotePending(false));
-                        }}
-                      >
-                        {t("Confirm archive")}
-                      </Button>
-                      <Button type="button" size="sm" disabled={notePending} onClick={() => setArchiveConfirmId(null)}>
-                        {t("Keep note")}
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button type="button" size="sm" disabled={notePending} onClick={() => setArchiveConfirmId(note.id)}>
-                      {t("Archive")}
-                    </Button>
-                  ))}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <h4>{t("Activity")}</h4>
-        <p className="text-micro text-ink-500">{t("Shows profile changes and available notes only.")}</p>
-        {activityRecord?.historyTruncated && !activityRecord.historyNextCursor
-          ? <p className="text-micro text-ink-500">{t(record.recordAccess ? "Only recent changes are shown; earlier history may be unavailable after access is enabled." : "Only recent record changes are shown.")}</p>
-          : record.recordAccess && <p className="text-micro text-ink-500">{t("Earlier activity may not be shown when customer access is enabled.")}</p>}
-        <span role="status" className="sr-only">{historyAnnouncement}</span>
-        {timeline.length > 0 ? (
-          <ol ref={activityListRef} tabIndex={-1} className="crm-timeline" aria-label={t("Activity")}>
-            {timeline.map((item) => activityRow(item, "timeline"))}
-          </ol>
-        ) : (
-          <p className="text-secondary text-ink-400">{t(record.recordAccess ? "No visible activity." : "No activity recorded yet.")}</p>
-        )}
-        {historyError && <ErrorNotice onRetry={reload}>{historyError}</ErrorNotice>}
-        {activityRecord?.historyNextCursor && (
-          <Button size="sm" loading={historyBusy} disabled={historyBusy || mode !== "view"} onClick={loadOlder}>
-            {t("Load earlier activity")}
-          </Button>
-        )}
       </section>
     ),
     fields: (
@@ -1922,7 +1529,7 @@ function CustomerWorkspace({
         <details className="crm-diag">
           <summary>{t("Record diagnostics")}</summary>
           <p className="text-micro text-ink-500 mb-2">
-            {t("Selection is chat context only — the server re-proves scope on every send.")}
+            {t("Customer access is checked by the server for every request.")}
           </p>
           <p className="num text-micro text-ink-500">
             {t("Record")} <span className="num">{recordId}</span> · {t("revision")} r{record.revision} · {t("digest")}{" "}
@@ -1966,7 +1573,17 @@ function CustomerWorkspace({
         {ready && (canWrite || view?.email) && (
           <div className="customer-actions">
             {view?.email && (
-              <Button size="sm" onClick={() => void navigator.clipboard?.writeText(view.email ?? "")}>
+              <Button size="sm" onClick={() => {
+                setCopyMessage("");
+                if (!navigator.clipboard?.writeText) {
+                  setCopyMessage(t("Could not copy email."));
+                  return;
+                }
+                void navigator.clipboard.writeText(view.email ?? "").then(
+                  () => setCopyMessage(t("Email copied.")),
+                  () => setCopyMessage(t("Could not copy email.")),
+                );
+              }}>
                 {t("Copy email")}
               </Button>
             )}
@@ -1981,10 +1598,11 @@ function CustomerWorkspace({
             )}
           </div>
         )}
+        <span role="status">{copyMessage}</span>
       </header>
-      {data === null && (inFlight || (error === null && !historyAccessLost && viewer.operator === true)) ? <Loading>{t("Reading the record…")}</Loading>
+      {accessLost ? <ErrorNotice onRetry={reload}>{t("You do not have access to customer records.")}</ErrorNotice>
+        : data === null && (inFlight || (error === null && viewer.operator === true)) ? <Loading>{t("Reading the record…")}</Loading>
         : error !== null ? <ErrorNotice onRetry={reload}>{error}</ErrorNotice>
-          : historyAccessLost ? <ErrorNotice onRetry={reload}>{t("Customer access changed. Reload to continue.")}</ErrorNotice>
           : !ready ? <Notice>{t("You do not have access to customer records.")}</Notice>
             : (
               <>
@@ -1997,7 +1615,10 @@ function CustomerWorkspace({
                   active={activeTab}
                   onChange={setActiveTab}
                 >
-                  {panels?.[activeTab]}
+                  {activeTab !== "activity" && activeTab !== "documents" && panels?.[activeTab]}
+                  <div hidden={activeTab !== "overview"}><CustomerSource scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} /></div>
+                  <div hidden={activeTab !== "activity"}><CustomerActivity scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} deals={deals} nextDealCursor={nextDealCursor} dealsLoading={dealsLoading} dealsError={dealsError} loadMoreDeals={() => loadDeals(nextDealCursor ?? undefined)} /></div>
+                  <div hidden={activeTab !== "documents"}><CustomerDocuments scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} /></div>
                 </WorkspaceTabs>
               </>
             )}
@@ -2134,49 +1755,6 @@ function CustomerWorkspace({
             setMergeOpen(false);
             onMerged(targetId);
           }}
-        />
-      )}
-      {ready && mode === "view" && activity && (
-        <FrameDrawer
-          kind="customer-activity"
-          label={t("Activity details")}
-          title={t("Activity details")}
-          tabs={[{
-            id: "details",
-            label: t("Details"),
-            panel: (
-              <div className="customer-activity-details">
-                <section>
-                  <h4>{t("Activity summary")}</h4>
-                  <p>{activity.text}</p>
-                </section>
-                {activity.note && <section><h4>{t("Note")}</h4><p>{activity.note}</p></section>}
-                {activity.changes && activity.changes.length > 0 && (
-                  <section aria-label={t("Changed fields")}>
-                    <h4>{t("Changed fields")}</h4>
-                    <ul className="customer-changes">
-                      {activity.changes.map((change) => (
-                        <li key={change.field}>
-                          <h5>{change.field}</h5>
-                          <dl>
-                            <div><dt>{t("Before")}</dt><dd>{change.before}</dd></div>
-                            <div><dt>{t("After")}</dt><dd>{change.after}</dd></div>
-                          </dl>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-                <Detail className="crm-detail" label={t("Activity details")} items={[
-                  { key: "type", term: t("Type"), value: t(activity.kind === "note" ? "Note" : activity.kind === "consent" ? "Consent" : "Record change") },
-                  { key: "actor", term: t("Recorded by"), value: activity.actor === "operator" ? t("the operator") : (activity.actor || t("Not recorded")) },
-                  { key: "date", term: t("Recorded at"), value: when(activity.at, true) },
-                  ...(activity.revision === undefined ? [] : [{ key: "revision", term: t("Revision"), value: `r${activity.revision}` }]),
-                ]} />
-              </div>
-            ),
-          }]}
-          onClose={() => setSelectedActivity(null)}
         />
       )}
     </section>

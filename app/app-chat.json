@@ -8,7 +8,7 @@
       "prompts": ["Who can't be emailed?", "Import a list", "Tag counter sign-ups"],
       "record": {
         "label": "Customer",
-        "prompts": ["Summarise this customer", "Draft a follow-up", "Why can't they be emailed?"]
+        "prompts": ["Show latest activity and coverage", "Add a note and follow-up", "Draft a quote"]
       }
     },
     {
@@ -58,6 +58,9 @@
       }
     }
   ],
-  "subjects": [{ "kind": "campaign", "label": "Campaign" }],
+  "subjects": [
+    { "kind": "campaign", "label": "Campaign" },
+    { "kind": "customer", "label": "Customer" }
+  ],
   "presentation": { "showContext": true }
 }

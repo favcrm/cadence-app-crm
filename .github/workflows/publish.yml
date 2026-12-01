@@ -15,11 +15,10 @@
 # deploy that API before tagging the next version.
 #
 # The pinned native CLI supplies the canonical bundle digest and inventory from
-# `app check`. A hosted-only package such as CRM 0.3.0 (`app-storage: [1]`) is
-# refused by the native validator. Exit 3 is accepted as metadata only for that
-# exact app-storage refusal; any other content refusal fails the release. No
-# native install-check, daemon, compatibility claim or `compatible: true` is
-# part of a hosted candidate.
+# `app check`. The validator refuses CRM's hosted-only v1 contracts
+# (`app-storage`, `crm-customer-360`). Only those native compatibility
+# refusals are accepted as metadata; another content refusal fails the
+# release. The catalogue independently validates the candidate package.
 name: publish
 
 on:

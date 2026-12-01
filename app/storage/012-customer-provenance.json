@@ -1,0 +1,45 @@
+{
+  "version": 12,
+  "operations": [
+    {
+      "op": "add_column",
+      "table": "customers",
+      "column": {
+        "name": "record_origin",
+        "type": "json",
+        "nullable": true,
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method", "occurred_at"],
+          "properties": {
+            "method": {"enum": ["manual", "csv_import", "cli", "chat", "mcp", "api", "connector"]},
+            "occurred_at": {"type": "integer", "minimum": 1},
+            "ref": {"type": "string", "minLength": 1, "maxLength": 200}
+          }
+        }
+      }
+    },
+    {
+      "op": "add_column",
+      "table": "customers",
+      "column": {
+        "name": "acquisition",
+        "type": "json",
+        "nullable": true,
+        "json_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["channel"],
+          "properties": {
+            "channel": {"enum": ["unknown", "referral", "web", "paid", "event", "inbound", "other"]},
+            "detail": {"type": "string", "minLength": 1, "maxLength": 500},
+            "evidence_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+            "first_observed_at": {"type": "integer", "minimum": 1},
+            "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+          }
+        }
+      }
+    }
+  ]
+}

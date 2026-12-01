@@ -2,7 +2,7 @@
   "contract": "app-storage/v1",
   "app": "crm",
   "record_kind": "customer",
-  "schema_version": 11,
+  "schema_version": 13,
   "compatible_schema_versions": [
     1,
     2,
@@ -14,7 +14,9 @@
     8,
     9,
     10,
-    11
+    11,
+    12,
+    13
   ],
   "default_table": "customers",
   "migrations": [
@@ -72,6 +74,16 @@
       "version": 11,
       "path": "storage/011-crm26-schema-columns.json",
       "sha256": "sha256:d24fba2bf5a0b4efb4730b9bd9ba29465f455e4eca61e7def1aaa91751f94593"
+    },
+    {
+      "version": 12,
+      "path": "storage/012-customer-provenance.json",
+      "sha256": "sha256:329523215fdf4c4e77e329486aff8922b6d5575ccdca11619202008bbe506505"
+    },
+    {
+      "version": 13,
+      "path": "storage/013-crm-quote-versions.json",
+      "sha256": "sha256:44257770e815b9528d8da45b927f18c26ecd7ddc79eaccfd716650e9c35ff120"
     }
   ],
   "tables": {
