@@ -138,6 +138,12 @@ export function CustomerSource({ scope, customerId, canWrite, actions }: Props) 
   const [evidence, setEvidence] = useState("");
   const [reason, setReason] = useState("");
   const [first, setFirst] = useState("");
+  const sourceTrigger = useRef<HTMLButtonElement>(null);
+  const cancelSource = () => {
+    if (mutation.busy) return;
+    setEditing(false);
+    sourceTrigger.current?.focus();
+  };
   const mutation = useCustomer360Mutation(scope, () => setGeneration((n) => n + 1));
   useEffect(() => {
     let live = true;
@@ -162,6 +168,8 @@ export function CustomerSource({ scope, customerId, canWrite, actions }: Props) 
         {canWrite && source && actions.includes("source.set") && (
           <button
             type="button"
+            ref={sourceTrigger}
+            aria-expanded={editing}
             onClick={() => {
               setChannel(source.acquisition?.channel ?? "unknown");
               setDetail(source.acquisition?.detail ?? "");
@@ -215,6 +223,12 @@ export function CustomerSource({ scope, customerId, canWrite, actions }: Props) 
       {editing && source && (
         <form
           className="customer-360-form"
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || mutation.busy) return;
+            event.preventDefault();
+            event.stopPropagation();
+            cancelSource();
+          }}
           onSubmit={async (e) => {
             e.preventDefault();
             const applied = await mutation.run("source.set", {
@@ -259,7 +273,7 @@ export function CustomerSource({ scope, customerId, canWrite, actions }: Props) 
           </label>
           <div>
             <button disabled={mutation.busy}>{t("Save source")}</button>{" "}
-            <button type="button" onClick={() => setEditing(false)}>
+            <button type="button" disabled={mutation.busy} onClick={cancelSource}>
               {t("Cancel")}
             </button>
           </div>
@@ -583,6 +597,13 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
   const [currency, setCurrency] = useState("");
   const [valid, setValid] = useState("");
   const [evidence, setEvidence] = useState("");
+  const newQuoteTrigger = useRef<HTMLButtonElement>(null);
+  const editQuoteTrigger = useRef<HTMLButtonElement>(null);
+  const cancelQuote = () => {
+    if (mutation.busy) return;
+    setEditing(false);
+    requestAnimationFrame(() => (editQuoteTrigger.current ?? newQuoteTrigger.current)?.focus());
+  };
   const [contact, setContact] = useState("");
   const [confirmation, setConfirmation] = useState<{
     label: string;
@@ -646,7 +667,7 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
           <p>{t("Quotes are managed in CRM. Invoices belong to Accounting.")}</p>
         </div>
         {canWrite && actions.includes("quote.create") && (
-          <button type="button" onClick={() => start()}>
+          <button ref={newQuoteTrigger} type="button" aria-expanded={editing && !selected} onClick={() => start()}>
             {t("New quote")}
           </button>
         )}
@@ -735,6 +756,12 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
       {editing && (
         <form
           className="customer-360-form crm-sect"
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || mutation.busy) return;
+            event.preventDefault();
+            event.stopPropagation();
+            cancelQuote();
+          }}
           onSubmit={async (e) => {
             e.preventDefault();
             const common = {
@@ -840,7 +867,7 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
           </label>
           <div>
             <button disabled={mutation.busy || !title.trim()}>{t("Save quote")}</button>{" "}
-            <button type="button" onClick={() => setEditing(false)}>
+            <button type="button" disabled={mutation.busy} onClick={cancelQuote}>
               {t("Cancel")}
             </button>
           </div>
@@ -882,7 +909,7 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
               </label>
               <div className="customer-360-buttons">
                 {selected.status === "draft" && actions.includes("quote.update") && (
-                  <button type="button" onClick={() => start(selected)}>
+                  <button ref={editQuoteTrigger} type="button" onClick={() => start(selected)}>
                     {t("Edit quote")}
                   </button>
                 )}
