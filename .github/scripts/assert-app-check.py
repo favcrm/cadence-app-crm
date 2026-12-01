@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Accept a native app-check report only for the hosted-only storage refusal.
+"""Accept only CRM's deliberately hosted-only v1 compatibility refusals.
 
-The native checker refuses `app-storage: [1]`; that is the one refusal a hosted
-release may proceed with. Every other content refusal is a failed check: the
-report still carries a digest and inventory, but those are metadata, not
-installability or safety.
+The pinned native checker validates the bundle and reports compatibility separately.
+Only the two known hosted-only contracts below may be unsupported. Hosted
+installation still needs to verify and admit the exact package.
 
 Usage: assert-app-check.py [report.json]
 """
 import json
 import sys
 
+HOSTED_ONLY = {"app-storage", "crm-customer-360"}
 path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/app-check.json"
 try:
     report = json.load(open(path, encoding="utf-8"))
@@ -24,20 +24,36 @@ if report.get("ok") is True:
     print("app check passed")
     sys.exit(0)
 
-checks = ((report.get("compatibility") or {}).get("checks")) or []
-bad = {check.get("contract") for check in checks if not check.get("ok")}
-refusal = ((report.get("refusal") or {}).get("message")) or ""
+compatibility = report.get("compatibility") or {}
+checks = compatibility.get("checks") or []
+bad = [check for check in checks if check.get("ok") is not True]
+refusal = report.get("refusal") or {}
+message = refusal.get("message") or ""
 digest = report.get("digest")
 files = report.get("files")
 if (
-    bad == {"app-storage"}
-    and "app-storage" in refusal
+    len(bad) == len({check.get("contract") for check in bad})
+    and "app-storage" in {check.get("contract") for check in bad}
+    and all(
+        check.get("kind") == "contract"
+        and check.get("contract") in HOSTED_ONLY
+        and check.get("required") == [1]
+        and check.get("supported") == []
+        for check in bad
+    )
+    and refusal.get("code") == "app_check_content"
+    and any(
+        compatibility.get("unmet")
+        == f"app requires host contract '{check['contract']}' major 1 — this host supports none (unknown contract)"
+        == message.removeprefix("app is not installable — ")
+        for check in bad
+    )
     and isinstance(digest, str)
     and digest.startswith("sha256:")
     and isinstance(files, list)
     and files
 ):
-    print("app-storage is hosted-only; the native refusal is metadata-only")
+    print("CRM's hosted-only contracts are unsupported by the native checker; report is metadata only")
     sys.exit(0)
-print("app check refused for an unaccepted reason: " + (refusal or repr(report)), file=sys.stderr)
+print("app check refused for an unaccepted reason: " + (message or repr(report)), file=sys.stderr)
 sys.exit(1)
