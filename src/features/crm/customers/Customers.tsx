@@ -1108,6 +1108,7 @@ function CustomerWorkspace({
   const customer360Actions = ["source.set", "note.create", "note.archive", "activity.log", "task.create", "task.update", "quote.create", "quote.update", "quote.transition", "accounting.link", "invoice.draft_from_quote"];
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [activeTab, setActiveTab] = useState<CustomerTab>("overview");
+  const [copyMessage, setCopyMessage] = useState("");
   const openTab = (tab: CustomerTab) => {
     setActiveTab(tab);
     headingRef.current?.ownerDocument.getElementById(`${CUSTOMER_TAB_PREFIX}-tab-${tab}`)?.focus();
@@ -1318,6 +1319,11 @@ function CustomerWorkspace({
             <Button size="sm" onClick={() => openTab("activity")}>{t("View all activity")}</Button>
           </div>
           <p className="text-secondary text-ink-400">{t("Open Activity to see available history and coverage.")}</p>
+          <div className="customer-section-heading">
+            <h4>{t("Documents")}</h4>
+            <Button size="sm" onClick={() => openTab("documents")}>{t("View quotes and invoices")}</Button>
+          </div>
+          <p className="text-secondary text-ink-400">{t("Quotes are managed in CRM. Invoices belong to Accounting.")}</p>
         </aside>
       </div>
     ),
@@ -1484,7 +1490,7 @@ function CustomerWorkspace({
         <details className="crm-diag">
           <summary>{t("Record diagnostics")}</summary>
           <p className="text-micro text-ink-500 mb-2">
-            {t("Selection is chat context only — the server re-proves scope on every send.")}
+            {t("Customer access is checked by the server for every request.")}
           </p>
           <p className="num text-micro text-ink-500">
             {t("Record")} <span className="num">{recordId}</span> · {t("revision")} r{record.revision} · {t("digest")}{" "}
@@ -1528,7 +1534,17 @@ function CustomerWorkspace({
         {ready && (canWrite || view?.email) && (
           <div className="customer-actions">
             {view?.email && (
-              <Button size="sm" onClick={() => void navigator.clipboard?.writeText(view.email ?? "")}>
+              <Button size="sm" onClick={() => {
+                setCopyMessage("");
+                if (!navigator.clipboard?.writeText) {
+                  setCopyMessage(t("Could not copy email."));
+                  return;
+                }
+                void navigator.clipboard.writeText(view.email ?? "").then(
+                  () => setCopyMessage(t("Email copied.")),
+                  () => setCopyMessage(t("Could not copy email.")),
+                );
+              }}>
                 {t("Copy email")}
               </Button>
             )}
@@ -1543,6 +1559,7 @@ function CustomerWorkspace({
             )}
           </div>
         )}
+        <span role="status">{copyMessage}</span>
       </header>
       {data === null && (inFlight || (error === null && viewer.operator === true)) ? <Loading>{t("Reading the record…")}</Loading>
         : error !== null ? <ErrorNotice onRetry={reload}>{error}</ErrorNotice>

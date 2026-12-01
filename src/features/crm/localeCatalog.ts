@@ -1,5 +1,9 @@
 /** CRM presentation subset copied from the existing Native zh-TW catalog. */
 export const zhTW: Record<string, string> = {
+  "View quotes and invoices": "查看報價和發票",
+  "Customer access is checked by the server for every request.": "伺服器會在每次要求時檢查客戶存取權限。",
+  "Email copied.": "已複製電郵地址。",
+  "Could not copy email.": "無法複製電郵地址。",
   "Customer source": "客戶來源",
   "This note is no longer available.": "此備註已不可用。",
   "Open linked record": "開啟已連結紀錄",
