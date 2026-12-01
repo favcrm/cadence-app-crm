@@ -17,8 +17,10 @@ afterAll(() => GlobalRegistrator.unregister());
 const event = id => ({ event_id: id, customer_id: "customer-1", kind: "note", occurred_at: 10, actor: null, origin: "crm", summary: id });
 async function mount(props = {}) {
   const element = document.createElement("div"); document.body.append(element); const root = createRoot(element);
-  await act(async () => { root.render(React.createElement(CustomerActivity, { scope: { installId: "install", digest: "digest" }, customerId: "customer-1", canWrite: true, actions: ["note.create"], ...props })); });
-  return { element, root };
+  const defaults = { scope: { installId: "install", digest: "digest" }, customerId: "customer-1", canWrite: true, actions: ["note.create"], ...props };
+  const render = (changes) => act(async () => { root.render(React.createElement(CustomerActivity, { ...defaults, ...changes })); });
+  await render();
+  return { element, root, render };
 }
 
 test("timeline uses host pages and exposes coverage without pretending gaps are empty", async () => {
@@ -51,6 +53,32 @@ test("an uncertain note retry reuses its request id and never displays a fake su
   await act(async () => root.unmount()); element.remove();
 });
 
+test.each([false, true])("write refusal preserves a draft unless a fresh read confirms lost access: %s", async revoked => {
+  const { ApiError } = await import("@cadence/screen-ui");
+  let lost = 0;
+  reply = async (_verb, args) => {
+    if (args.crm_operation === "note.create") throw new ApiError("Editing access required", 403, { code: "record_write_denied" });
+    if (args.crm_operation === "source.show") {
+      if (revoked) throw new ApiError("Customer not found", 404, { code: "not_found" });
+      return { revision: 1, record_origin: null, acquisition: null };
+    }
+    return { events: [], coverage: [], next_cursor: null };
+  };
+  const { element, root } = await mount({ onAccessLost: () => lost++ });
+  const input = element.querySelector("textarea");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "Draft to retain");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => input.form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(lost).toBe(revoked ? 1 : 0);
+  if (!revoked) {
+    expect(input.value).toBe("Draft to retain");
+    expect(element.textContent).toContain("Editing access required");
+  }
+  await act(async () => root.unmount()); element.remove();
+});
+
 test("customer-level denial clears retained history and fences a pending detail", async () => {
   const { ApiError } = await import("@cadence/screen-ui");
   let resolveDetail, lost = 0;
@@ -68,12 +96,12 @@ test("customer-level denial clears retained history and fences a pending detail"
   await act(async () => root.unmount()); element.remove();
 });
 
-test("activity associates only a selected deal belonging to the customer", async () => {
+test("activity keeps an explicitly selected customer deal through a list refresh", async () => {
   calls.length = 0;
   reply = async (_verb, args) => args.crm_operation === "activity.log"
     ? { status: "applied", record_id: "activity-1" }
     : { events: [], coverage: [], next_cursor: null };
-  const { element, root } = await mount({ actions: ["activity.log"], deals: [
+  const { element, root, render } = await mount({ actions: ["activity.log"], deals: [
     { id: "deal-1", title: "Customer deal", customerId: "customer-1" },
     { id: "deal-2", title: "Other deal", customerId: "customer-2" },
   ] });
@@ -85,6 +113,8 @@ test("activity associates only a selected deal belonging to the customer", async
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Called");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  await render({ deals: [] });
+  expect(select.value).toBe("deal-1");
   await act(async () => input.closest("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(calls.find(call => call.args.crm_operation === "activity.log").args.crm_args).toMatchObject({ customer_id: "customer-1", deal_id: "deal-1" });
   await act(async () => root.unmount()); element.remove();

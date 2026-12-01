@@ -147,10 +147,19 @@ export function useCustomer360Mutation(scope: HostScope, refresh: () => void, on
       return true;
     } catch (error) {
       if (!live.current || current !== epoch.current) return false;
-      if (isCustomerAccessLost(error, true)) {
-        intent.current = null;
-        onAccessLost?.();
-        return false;
+      if (onAccessLost && isCustomerAccessLost(error, true)) {
+        try {
+          // A write refusal can also mean a missing child record or read-only access.
+          await serviceCall<Source>(scope, "source.show", { customer_id: args.customer_id });
+        } catch (readError) {
+          if (!live.current || current !== epoch.current) return false;
+          if (isCustomerAccessLost(readError, true)) {
+            intent.current = null;
+            onAccessLost();
+            return false;
+          }
+        }
+        if (!live.current || current !== epoch.current) return false;
       }
       setMessage(readableError(error));
       return false;
@@ -349,7 +358,9 @@ export function CustomerActivity({ scope, customerId, canWrite, actions, onAcces
   const [note, setNote] = useState("");
   const [summary, setSummary] = useState("");
   const [interaction, setInteraction] = useState("call");
-  const [dealId, setDealId] = useState("");
+  const [deal, setDeal] = useState<DealRecord | null>(null);
+  const customerDeals = deals.filter((item) => item.customerId === customerId);
+  const selectedDeal = deal?.customerId === customerId ? deal : null;
   const [task, setTask] = useState("");
   const [due, setDue] = useState("");
   const request = useRef(0);
@@ -485,7 +496,7 @@ export function CustomerActivity({ scope, customerId, canWrite, actions, onAcces
                     customer_id: customerId,
                     kind: interaction,
                     summary: summary.trim(),
-                    ...(deals.some((deal) => deal.id === dealId && deal.customerId === customerId) ? { deal_id: dealId } : {}),
+                    ...(selectedDeal ? { deal_id: selectedDeal.id } : {}),
                   })
                 )
                   setSummary("");
@@ -501,13 +512,21 @@ export function CustomerActivity({ scope, customerId, canWrite, actions, onAcces
                   ))}
                 </select>
               </label>
-              {(deals.some((deal) => deal.customerId === customerId) || nextDealCursor) && (
+              {(customerDeals.length > 0 || selectedDeal || nextDealCursor) && (
                 <label>
                   {t("Deal (optional)")}
-                  <select value={dealId} onChange={(e) => setDealId(e.target.value)}>
+                  <select
+                    value={selectedDeal?.id ?? ""}
+                    onChange={(e) =>
+                      setDeal(customerDeals.find((item) => item.id === e.target.value) ?? null)
+                    }
+                  >
                     <option value="">{t("No deal")}</option>
-                    {deals.filter((deal) => deal.customerId === customerId).map((deal) => (
-                      <option key={deal.id} value={deal.id}>{deal.title}</option>
+                    {selectedDeal && !customerDeals.some((item) => item.id === selectedDeal.id) && (
+                      <option value={selectedDeal.id}>{selectedDeal.title}</option>
+                    )}
+                    {customerDeals.map((item) => (
+                      <option key={item.id} value={item.id}>{item.title}</option>
                     ))}
                   </select>
                 </label>
