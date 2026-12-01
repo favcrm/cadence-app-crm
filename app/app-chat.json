@@ -58,6 +58,9 @@
       }
     }
   ],
-  "subjects": [{ "kind": "campaign", "label": "Campaign" }],
+  "subjects": [
+    { "kind": "campaign", "label": "Campaign" },
+    { "kind": "customer", "label": "Customer" }
+  ],
   "presentation": { "showContext": true }
 }

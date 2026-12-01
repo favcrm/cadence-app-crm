@@ -9,6 +9,7 @@ Use `app_describe` with `app: "crm"` first to inspect the live schema, declared 
 
 ## Customer 360
 - Discover the installed `crm-customer-360` operations with `app_describe` before use. A selected customer is context, not an authorization grant; resolve ambiguous customer names and rely on the host's access decision.
+- In a customer conversation, the host supplies the selected `customer_id` when omitted from Customer 360 calls. Keep calls about that customer; ask the user to open another customer rather than switching the subject from chat.
 - Use `timeline.list` with `customer_id`, optional `kinds`, `after`, and `limit`; page until `next_cursor` is null. Cite event IDs and source coverage and do not claim unrecorded activity did not happen. Use `timeline.show` for detail.
 - Use `source.show` to distinguish immutable record creation from first-known acquisition. `source.set` requires the current revision; include a reason or verified evidence when correcting a known source. Never infer consent or acquisition from an import.
 - Stage separate `note.create`, `activity.log`, `task.create` and `task.update` intents. Ask for material missing details; read the current revision before an update or note archive. Report pending, denied or failed results as such; only an applied receipt proves a write.
