@@ -34,6 +34,12 @@ export const zhTW: Record<string, string> = {
   "Applied": "已套用",
   "The host did not return an applied receipt.": "主機未回傳已套用的收據。",
   "Documents": "文件",
+  "Accounting": "會計",
+  "View": "檢視",
+  "Title": "標題",
+  "Description": "說明",
+  "Quantity": "數量",
+  "Confirm": "確認",
   "Quotes are managed in CRM. Invoices belong to Accounting.": "報價由 CRM 管理，發票由會計管理。",
   "New quote": "新增報價",
   "Loading documents…": "正在載入文件…",
@@ -1077,6 +1083,7 @@ export const zhTW: Record<string, string> = {
  */
 export const zhHK: Record<string, string> = {
   ...zhTW,
+  "Description": "描述",
   "Read-only view. Record creation and edits are unavailable.": "唯讀檢視。無法建立或編輯紀錄。",
   "Read-only view. A verified operator creates customer records.": "唯讀檢視。只有已驗證的操作員可建立客戶紀錄。",
   "Read-only view. Segment creation and edits are unavailable.": "唯讀檢視。無法建立或編輯客戶分群。",
