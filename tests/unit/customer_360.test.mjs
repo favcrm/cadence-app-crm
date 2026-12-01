@@ -15,9 +15,9 @@ beforeAll(async () => {
 });
 afterAll(() => GlobalRegistrator.unregister());
 const event = id => ({ event_id: id, customer_id: "customer-1", kind: "note", occurred_at: 10, actor: null, origin: "crm", summary: id });
-async function mount() {
+async function mount(props = {}) {
   const element = document.createElement("div"); document.body.append(element); const root = createRoot(element);
-  await act(async () => { root.render(React.createElement(CustomerActivity, { scope: { installId: "install", digest: "digest" }, customerId: "customer-1", canWrite: true, actions: ["note.create"] })); });
+  await act(async () => { root.render(React.createElement(CustomerActivity, { scope: { installId: "install", digest: "digest" }, customerId: "customer-1", canWrite: true, actions: ["note.create"], ...props })); });
   return { element, root };
 }
 
@@ -26,7 +26,7 @@ test("timeline uses host pages and exposes coverage without pretending gaps are 
   reply = async (_verb, args) => args.crm_args.after ? { events: [event("older")], coverage: [{ source: "messages", state: "restricted" }], next_cursor: null } : { events: [event("newer")], coverage: [{ source: "messages", state: "restricted" }], next_cursor: "cursor-1" };
   const { element, root } = await mount();
   expect(calls[0].verb).toBe("records.show"); expect(calls[0].args).toMatchObject({ crm_operation: "timeline.list", crm_args: { customer_id: "customer-1" } });
-  expect(element.textContent).toContain("restricted");
+  expect(element.textContent).toContain("messages: Restricted");
   const more = [...element.querySelectorAll("button")].find(button => button.textContent === "Load earlier activity");
   await act(async () => more.click());
   expect(calls.at(-1).args.crm_args.after).toBe("cursor-1");
@@ -48,5 +48,44 @@ test("an uncertain note retry reuses its request id and never displays a fake su
   expect(writes).toHaveLength(2); expect(writes[0].args.request_id).toBe(writes[1].args.request_id);
   expect(writes[0].args.crm_args).toEqual({ customer_id: "customer-1", body: "hello" });
   expect(element.textContent).toContain("Pending review: review-1"); expect(element.textContent).not.toContain("Applied:");
+  await act(async () => root.unmount()); element.remove();
+});
+
+test("customer-level denial clears retained history and fences a pending detail", async () => {
+  const { ApiError } = await import("@cadence/screen-ui");
+  let resolveDetail, lost = 0;
+  reply = async (_verb, args) => {
+    if (args.crm_operation === "timeline.show") return new Promise(resolve => { resolveDetail = resolve; });
+    if (args.crm_args.after) throw new ApiError("not found", 404, { code: "not_found" });
+    return { events: [event("private")], coverage: [], next_cursor: "next" };
+  };
+  const { element, root } = await mount({ onAccessLost: () => lost++ });
+  await act(async () => [...element.querySelectorAll("button")].find(b => b.textContent.includes("private")).click());
+  await act(async () => [...element.querySelectorAll("button")].find(b => b.textContent === "Load earlier activity").click());
+  expect(lost).toBe(1); expect(element.textContent).not.toContain("private");
+  await act(async () => resolveDetail({ event: event("private") }));
+  expect(element.textContent).not.toContain("private");
+  await act(async () => root.unmount()); element.remove();
+});
+
+test("activity associates only a selected deal belonging to the customer", async () => {
+  calls.length = 0;
+  reply = async (_verb, args) => args.crm_operation === "activity.log"
+    ? { status: "applied", record_id: "activity-1" }
+    : { events: [], coverage: [], next_cursor: null };
+  const { element, root } = await mount({ actions: ["activity.log"], deals: [
+    { id: "deal-1", title: "Customer deal", customerId: "customer-1" },
+    { id: "deal-2", title: "Other deal", customerId: "customer-2" },
+  ] });
+  expect(element.textContent).not.toContain("Other deal");
+  const select = [...element.querySelectorAll("select")].find(s => [...s.options].some(o => o.value === "deal-1"));
+  const input = element.querySelector('input[required]');
+  await act(async () => {
+    select.value = "deal-1"; select.dispatchEvent(new Event("change", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Called");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => input.closest("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(calls.find(call => call.args.crm_operation === "activity.log").args.crm_args).toMatchObject({ customer_id: "customer-1", deal_id: "deal-1" });
   await act(async () => root.unmount()); element.remove();
 });

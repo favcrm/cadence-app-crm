@@ -19,10 +19,9 @@ function sha256File(relPath) {
 }
 
 describe("CRM 0.8.0 revenue, touchpoints, and merge contracts", () => {
-  it("app-storage.json declares schema v11 with verified 007-011 migrations and tables", () => {
+  it("admits upgrades from schema v11 and retains the verified 007-011 migrations", () => {
     const manifest = readJson("app/app-storage.json");
-    assert.equal(manifest.schema_version, 11);
-    assert.deepEqual(manifest.compatible_schema_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.ok(manifest.compatible_schema_versions.includes(11), "CRM 0.8.1 must remain upgradable");
 
     const expectedMigrations = [
       {
@@ -83,7 +82,7 @@ describe("CRM 0.8.0 revenue, touchpoints, and merge contracts", () => {
     );
 
     const columnsMigration = "storage/011-crm26-schema-columns.json";
-    assert.deepEqual(manifest.migrations.at(-1), {
+    assert.deepEqual(manifest.migrations.find((m) => m.version === 11), {
       version: 11,
       path: columnsMigration,
       sha256: `sha256:${sha256File(path.join("app", columnsMigration))}`,

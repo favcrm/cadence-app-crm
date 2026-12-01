@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { ApiError } from "@cadence/screen-ui";
 import {
   serviceCall as transportCall,
   type CustomerCallArgs,
   type QuoteLine,
 } from "../../../bridge/services";
 import { patchRoute } from "../../../bridge/route";
-import { parseNoteRecord, type HostScope } from "../hostActions";
+import { parseNoteRecord, type DealRecord, type HostScope } from "../hostActions";
 import { useLocale } from "../locale";
 
 type Event = {
@@ -54,10 +55,17 @@ type Documents = {
     link_revision?: number;
   };
 };
+const availabilityLabels: Readonly<Record<string, string>> = {
+  available: "Available",
+  partial: "Partially available",
+  restricted: "Restricted",
+  unavailable: "Unavailable",
+  not_connected: "Not connected",
+};
 type Receipt =
   | { status: "applied"; record_id: string; revision?: number; event_id?: string }
   | { status: "pending"; action_id: string };
-type Props = { scope: HostScope; customerId: string; canWrite: boolean; actions: string[] };
+type Props = { scope: HostScope; customerId: string; canWrite: boolean; actions: string[]; onAccessLost?: () => void };
 const kinds = [
   "profile",
   "consent",
@@ -74,6 +82,12 @@ const kinds = [
 const channels = ["unknown", "referral", "web", "paid", "event", "inbound", "other"];
 const readableError = (error: unknown) =>
   error instanceof Error ? error.message : "Request failed";
+export function isCustomerAccessLost(error: unknown, customerLevel = false): boolean {
+  return error instanceof ApiError &&
+    ([401, 403].includes(error.status) || (customerLevel && error.status === 404) ||
+      ["unauthorized", "forbidden", "record_access_required", "record_access_unavailable"].includes(error.code ?? "") ||
+      (customerLevel && error.code === "not_found"));
+}
 function serviceCall<T, K extends keyof CustomerCallArgs = keyof CustomerCallArgs>(
   scope: HostScope,
   verb: K,
@@ -89,16 +103,29 @@ function serviceCall<T, K extends keyof CustomerCallArgs = keyof CustomerCallArg
     : transportCall<T>(scope, "records.show", { crm_operation: verb, crm_args: args });
 }
 
-export function useCustomer360Mutation(scope: HostScope, refresh: () => void) {
+export function useCustomer360Mutation(scope: HostScope, refresh: () => void, onAccessLost?: () => void) {
   const { t } = useLocale();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const intent = useRef<{ material: string; requestId: string } | null>(null);
+  const live = useRef(true);
+  const epoch = useRef(0);
+  const reset = () => {
+    epoch.current++;
+    intent.current = null;
+    setMessage("");
+    setBusy(false);
+  };
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
   async function run<K extends keyof CustomerCallArgs>(
     verb: K,
     args: CustomerCallArgs[K],
   ): Promise<boolean> {
     if (busy) return false;
+    const current = epoch.current;
     const material = JSON.stringify([verb, args]);
     if (intent.current?.material !== material)
       intent.current = { material, requestId: crypto.randomUUID() };
@@ -106,6 +133,7 @@ export function useCustomer360Mutation(scope: HostScope, refresh: () => void) {
     setMessage("");
     try {
       const receipt = await serviceCall<Receipt, K>(scope, verb, args, intent.current.requestId);
+      if (!live.current || current !== epoch.current) return false;
       if (receipt?.status === "pending" && typeof receipt.action_id === "string") {
         intent.current = null;
         setMessage(`${t("Pending review")}: ${receipt.action_id}`);
@@ -118,16 +146,22 @@ export function useCustomer360Mutation(scope: HostScope, refresh: () => void) {
       refresh();
       return true;
     } catch (error) {
+      if (!live.current || current !== epoch.current) return false;
+      if (isCustomerAccessLost(error, true)) {
+        intent.current = null;
+        onAccessLost?.();
+        return false;
+      }
       setMessage(readableError(error));
       return false;
     } finally {
-      setBusy(false);
+      if (live.current && current === epoch.current) setBusy(false);
     }
   }
-  return { busy, message, run };
+  return { busy, message, run, reset };
 }
 
-export function CustomerSource({ scope, customerId, canWrite, actions }: Props) {
+export function CustomerSource({ scope, customerId, canWrite, actions, onAccessLost }: Props) {
   const { t, formatDate } = useLocale();
   const [source, setSource] = useState<Source | null>(null);
   const [error, setError] = useState("");
@@ -144,17 +178,30 @@ export function CustomerSource({ scope, customerId, canWrite, actions }: Props) 
     setEditing(false);
     sourceTrigger.current?.focus();
   };
-  const mutation = useCustomer360Mutation(scope, () => setGeneration((n) => n + 1));
+  const sourceEpoch = useRef(0);
+  const loseAccess = () => {
+    sourceEpoch.current++;
+    setSource(null);
+    setEditing(false);
+    setDetail("");
+    setEvidence("");
+    setReason("");
+    onAccessLost?.();
+  };
+  const mutation = useCustomer360Mutation(scope, () => setGeneration((n) => n + 1), loseAccess);
   useEffect(() => {
     let live = true;
+    const epoch = sourceEpoch.current;
     setSource(null);
     setError("");
     void serviceCall<Source>(scope, "source.show", { customer_id: customerId })
       .then((value) => {
-        if (live) setSource(value);
+        if (live && epoch === sourceEpoch.current) setSource(value);
       })
       .catch((err) => {
-        if (live) setError(readableError(err));
+        if (!live || epoch !== sourceEpoch.current) return;
+        if (isCustomerAccessLost(err, true)) loseAccess();
+        else setError(readableError(err));
       });
     return () => {
       live = false;
@@ -284,7 +331,13 @@ export function CustomerSource({ scope, customerId, canWrite, actions }: Props) 
   );
 }
 
-export function CustomerActivity({ scope, customerId, canWrite, actions }: Props) {
+export function CustomerActivity({ scope, customerId, canWrite, actions, onAccessLost, deals = [], nextDealCursor, dealsLoading, dealsError, loadMoreDeals }: Props & {
+  deals?: DealRecord[];
+  nextDealCursor?: string | null;
+  dealsLoading?: boolean;
+  dealsError?: string | null;
+  loadMoreDeals?: () => void;
+}) {
   const { t, formatDate } = useLocale();
   const [kind, setKind] = useState("");
   const [page, setPage] = useState<Page | null>(null);
@@ -296,18 +349,33 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
   const [note, setNote] = useState("");
   const [summary, setSummary] = useState("");
   const [interaction, setInteraction] = useState("call");
+  const [dealId, setDealId] = useState("");
   const [task, setTask] = useState("");
   const [due, setDue] = useState("");
   const request = useRef(0);
-  const mutation = useCustomer360Mutation(scope, () => setGeneration((n) => n + 1));
+  const detailRequest = useRef(0);
+  const accessEpoch = useRef(0);
+  const loseAccess = () => {
+    accessEpoch.current++;
+    request.current++;
+    detailRequest.current++;
+    setPage(null);
+    setSelected(null);
+    setConfirmArchive(null);
+    setBusy(false);
+    onAccessLost?.();
+  };
+  const mutation = useCustomer360Mutation(scope, () => setGeneration((n) => n + 1), loseAccess);
   async function archiveNote(event: Event) {
     const id = event.subject_ref?.id;
+    const epoch = accessEpoch.current;
     if (!id) return;
     try {
       const result = await transportCall<{ record: unknown }>(scope, "records.show", {
         table: "notes",
         record_id: id,
       });
+      if (epoch !== accessEpoch.current) return;
       const note = parseNoteRecord(result.record);
       if (note.id !== id || note.customerId !== customerId || note.archivedAt !== null)
         throw new Error(t("This note is no longer available."));
@@ -320,11 +388,14 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
       )
         setSelected(null);
     } catch (error) {
-      setError(readableError(error));
+      if (epoch !== accessEpoch.current) return;
+      if (isCustomerAccessLost(error)) loseAccess();
+      else setError(readableError(error));
     }
   }
   async function load(after?: string) {
     const n = ++request.current;
+    const epoch = accessEpoch.current;
     setBusy(true);
     setError("");
     try {
@@ -339,6 +410,11 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
         after && old ? { ...result, events: [...old.events, ...result.events] } : result,
       );
     } catch (err) {
+      if (epoch !== accessEpoch.current) return;
+      if (isCustomerAccessLost(err, true)) {
+        loseAccess();
+        return;
+      }
       if (n === request.current) {
         setPage(null);
         setError(readableError(err));
@@ -352,6 +428,8 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
     void load();
     return () => {
       request.current++;
+      accessEpoch.current++;
+      detailRequest.current++;
     };
   }, [scope, customerId, kind, generation]);
   const date = (at: number) => formatDate(at * 1000, { dateStyle: "medium", timeStyle: "short" });
@@ -369,7 +447,7 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
         <summary>{t("History coverage")}</summary>
         {page?.coverage.map((c) => (
           <p key={c.source}>
-            <strong>{t(c.source)}</strong>: {t(c.state)}
+            <strong>{t(c.source)}</strong>: {t(availabilityLabels[c.state] ?? "Unavailable")}
             {c.earliest_at ? ` · ${t("Earliest retained")}: ${date(c.earliest_at)}` : ""}
           </p>
         ))}
@@ -407,6 +485,7 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
                     customer_id: customerId,
                     kind: interaction,
                     summary: summary.trim(),
+                    ...(deals.some((deal) => deal.id === dealId && deal.customerId === customerId) ? { deal_id: dealId } : {}),
                   })
                 )
                   setSummary("");
@@ -422,6 +501,21 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
                   ))}
                 </select>
               </label>
+              {(deals.some((deal) => deal.customerId === customerId) || nextDealCursor) && (
+                <label>
+                  {t("Deal (optional)")}
+                  <select value={dealId} onChange={(e) => setDealId(e.target.value)}>
+                    <option value="">{t("No deal")}</option>
+                    {deals.filter((deal) => deal.customerId === customerId).map((deal) => (
+                      <option key={deal.id} value={deal.id}>{deal.title}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {dealsError && <p role="alert">{dealsError}</p>}
+              {nextDealCursor && loadMoreDeals && (
+                <button type="button" disabled={dealsLoading} onClick={loadMoreDeals}>{t("Load more deals")}</button>
+              )}
               <label>
                 {t("Interaction summary")}
                 <input required value={summary} onChange={(e) => setSummary(e.target.value)} />
@@ -489,13 +583,26 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
                 type="button"
                 className="customer-activity-row"
                 onClick={() => {
+                  const n = ++detailRequest.current;
+                  const epoch = accessEpoch.current;
                   setSelected(null);
                   void serviceCall<{ event: Event }>(scope, "timeline.show", {
                     customer_id: customerId,
                     event_id: event.event_id,
                   })
-                    .then((r) => setSelected(r.event))
-                    .catch((err) => setError(readableError(err)));
+                    .then((r) => {
+                      if (epoch === accessEpoch.current && n === detailRequest.current) setSelected(r.event);
+                    })
+                    .catch((err) => {
+                      if (epoch !== accessEpoch.current) return;
+                      if (isCustomerAccessLost(err)) loseAccess();
+                      else if (err instanceof ApiError && (err.status === 404 || err.code === "not_found")) {
+                        setSelected(null);
+                        setPage(null);
+                        void load();
+                      }
+                      else if (n === detailRequest.current) setError(readableError(err));
+                    });
                 }}
               >
                 <span className="customer-activity-copy">
@@ -556,7 +663,7 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
               </button>
             </div>
           )}
-          <button type="button" onClick={() => setSelected(null)}>
+          <button type="button" onClick={() => { detailRequest.current++; setSelected(null); }}>
             {t("Close")}
           </button>
         </section>
@@ -583,15 +690,19 @@ export function CustomerActivity({ scope, customerId, canWrite, actions }: Props
   );
 }
 
-export function CustomerDocuments({ scope, customerId, canWrite, actions }: Props) {
+export function CustomerDocuments({ scope, customerId, canWrite, actions, onAccessLost }: Props & { onAccessLost: () => void }) {
   const { t, formatNumber } = useLocale();
   const [page, setPage] = useState<Documents | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
   const request = useRef(0);
+  const detailRequest = useRef(0);
+  const lifetime = useRef(0);
+  const accessLost = useRef(false);
   const [selected, setSelected] = useState<Document | null>(null);
   const [editing, setEditing] = useState(false);
+  const [editTarget, setEditTarget] = useState<{ id: string; revision: number } | null>(null);
   const [title, setTitle] = useState("");
   const [lines, setLines] = useState<QuoteLine[]>([{ description: "", quantity: 1 }]);
   const [currency, setCurrency] = useState("");
@@ -601,6 +712,7 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
   const editQuoteTrigger = useRef<HTMLButtonElement>(null);
   const cancelQuote = () => {
     if (mutation.busy) return;
+    detailRequest.current++;
     setEditing(false);
     requestAnimationFrame(() => (editQuoteTrigger.current ?? newQuoteTrigger.current)?.focus());
   };
@@ -609,13 +721,34 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
     label: string;
     apply: () => Promise<boolean>;
   } | null>(null);
+  function denyAccess() {
+    if (accessLost.current) return;
+    accessLost.current = true;
+    request.current++;
+    detailRequest.current++;
+    setPage(null);
+    setSelected(null);
+    setEditing(false);
+    setEditTarget(null);
+    setTitle("");
+    setLines([{ description: "", quantity: 1 }]);
+    setCurrency("");
+    setValid("");
+    setEvidence("");
+    setContact("");
+    setConfirmation(null);
+    setBusy(false);
+    onAccessLost();
+  }
   const mutation = useCustomer360Mutation(scope, () => {
+    detailRequest.current++;
     setGeneration((n) => n + 1);
     setSelected(null);
     setConfirmation(null);
-  });
+  }, denyAccess);
   async function load(after?: string) {
     const n = ++request.current;
+    const activeLifetime = lifetime.current;
     setBusy(true);
     setError("");
     try {
@@ -624,12 +757,14 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
         ...(after ? { after } : {}),
         limit: 30,
       });
-      if (n === request.current)
+      if (n === request.current && !accessLost.current)
         setPage((old) =>
           after && old ? { ...result, documents: [...old.documents, ...result.documents] } : result,
         );
     } catch (err) {
-      if (n === request.current) {
+      if (activeLifetime === lifetime.current && isCustomerAccessLost(err, true)) {
+        denyAccess();
+      } else if (n === request.current && !accessLost.current) {
         setPage(null);
         setError(readableError(err));
       }
@@ -637,6 +772,24 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
       if (n === request.current) setBusy(false);
     }
   }
+  useEffect(() => {
+    accessLost.current = false;
+    setSelected(null);
+    setEditing(false);
+    setEditTarget(null);
+    setTitle("");
+    setLines([{ description: "", quantity: 1 }]);
+    setCurrency("");
+    setValid("");
+    setEvidence("");
+    setContact("");
+    setConfirmation(null);
+    return () => {
+      lifetime.current++;
+      request.current++;
+      detailRequest.current++;
+    };
+  }, [scope, customerId]);
   useEffect(() => {
     setPage(null);
     void load();
@@ -648,6 +801,10 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
     setContact(page?.accounting.accounting_contact_id ?? "");
   }, [page?.accounting.accounting_contact_id]);
   function start(doc?: Document) {
+    detailRequest.current++;
+    setConfirmation(null);
+    setEvidence("");
+    setEditTarget(doc ? { id: doc.id, revision: doc.revision! } : null);
     setSelected(doc ?? null);
     setTitle(doc?.title ?? "");
     setLines(
@@ -667,14 +824,14 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
           <p>{t("Quotes are managed in CRM. Invoices belong to Accounting.")}</p>
         </div>
         {canWrite && actions.includes("quote.create") && (
-          <button ref={newQuoteTrigger} type="button" aria-expanded={editing && !selected} onClick={() => start()}>
+          <button ref={newQuoteTrigger} type="button" disabled={mutation.busy} aria-expanded={editing && !editTarget} onClick={() => start()}>
             {t("New quote")}
           </button>
         )}
       </div>
       {page && (
         <p>
-          {t("Accounting")}: {t(page.accounting.state)}
+          {t("Accounting")}: {t(availabilityLabels[page.accounting.state] ?? "Unavailable")}
           {page.accounting.accounting_contact_id
             ? ` · ${page.accounting.accounting_contact_id}`
             : ""}
@@ -701,14 +858,33 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
               </div>
               <button
                 type="button"
+                disabled={mutation.busy}
                 onClick={() => {
+                  const n = ++detailRequest.current;
+                  const activeLifetime = lifetime.current;
                   setEditing(false);
+                  setEditTarget(null);
+                  setSelected(null);
+                  setConfirmation(null);
+                  setEvidence("");
+                  setError("");
                   void serviceCall<{ document: Document }>(scope, "documents.show", {
                     customer_id: customerId,
                     document_ref: { kind: doc.kind, id: doc.id },
                   })
-                    .then((r) => setSelected(r.document))
-                    .catch((err) => setError(readableError(err)));
+                    .then((r) => {
+                      if (n === detailRequest.current && !accessLost.current) setSelected(r.document);
+                    })
+                    .catch((err) => {
+                      if (activeLifetime !== lifetime.current || accessLost.current) return;
+                      if (isCustomerAccessLost(err)) denyAccess();
+                      else if (isCustomerAccessLost(err, true)) {
+                        detailRequest.current++;
+                        setSelected(null);
+                        setConfirmation(null);
+                        void load();
+                      } else if (n === detailRequest.current) setError(readableError(err));
+                    });
                 }}
               >
                 {t("View")}
@@ -771,17 +947,17 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
               ...(currency.trim() ? { currency: currency.trim().toUpperCase() } : {}),
               ...(valid ? { valid_through: valid } : {}),
             };
-            const ok = selected
+            const ok = editTarget
               ? await mutation.run("quote.update", {
                   ...common,
-                  quote_id: selected.id,
-                  expected_revision: selected.revision!,
+                  quote_id: editTarget.id,
+                  expected_revision: editTarget.revision,
                 })
               : await mutation.run("quote.create", common);
             if (ok) setEditing(false);
           }}
         >
-          <h4>{t(selected ? "Edit quote" : "New quote")}</h4>
+          <h4>{t(editTarget ? "Edit quote" : "New quote")}</h4>
           <label>
             {t("Title")}
             <input required value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -917,7 +1093,11 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
                   ? ["shared", "cancelled"]
                   : selected.status === "shared"
                     ? ["accepted", "declined", "cancelled"]
-                    : []
+                    : selected.status === "expired"
+                      ? ["cancelled"]
+                      : selected.status === "cancelled"
+                        ? ["draft"]
+                        : []
                 ).map(
                   (state) =>
                     actions.includes("quote.transition") && (
@@ -934,12 +1114,12 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
                             ...(evidence.trim() ? { evidence: evidence.trim() } : {}),
                           };
                           setConfirmation({
-                            label: `${t("Confirm transition")}: ${t(state)}?`,
+                            label: `${t("Confirm transition")}: ${t(state === "draft" ? "Create replacement draft" : state)}?`,
                             apply: () => mutation.run("quote.transition", args),
                           });
                         }}
                       >
-                        {t(state)}
+                        {t(state === "draft" ? "Create replacement draft" : state)}
                       </button>
                     ),
                 )}
@@ -975,6 +1155,7 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions }: Prop
           <button
             type="button"
             onClick={() => {
+              detailRequest.current++;
               setSelected(null);
               setConfirmation(null);
             }}

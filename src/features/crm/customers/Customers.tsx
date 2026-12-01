@@ -1121,6 +1121,8 @@ function CustomerWorkspace({
     { discardOnError: customerAccessRefused },
   ));
   const { data, error, inFlight } = useQuery(recordStore);
+  const [accessLost, setAccessLost] = useState(false);
+  const accessBlocked = useRef(false);
   const writeFence = useRef(0);
   const editOpener = useRef<{ element: HTMLElement | null; tab: CustomerTab } | null>(null);
   const workspaceRef = useRef<HTMLElement>(null);
@@ -1154,6 +1156,39 @@ function CustomerWorkspace({
   const [taskPending, setTaskPending] = useState(false);
   const [taskFormError, setTaskFormError] = useState<string | null>(null);
   const dealsRequest = useRef(0);
+  const tasksRequest = useRef(0);
+  const onAccessLost = () => {
+    accessBlocked.current = true;
+    taskMutation.reset();
+    writeFence.current++;
+    dealsRequest.current++;
+    tasksRequest.current++;
+    recordStore.reset();
+    setAccessLost(true);
+    setMode("view");
+    setEditRecord(null);
+    setMergeOpen(false);
+    setPending(false);
+    setFormError(null);
+    setDeals([]);
+    setNextDealCursor(null);
+    setDealsLoading(false);
+    setDealsError(null);
+    setTasks([]);
+    setTasksError(null);
+    setDealTitleDraft("");
+    setTaskTitleDraft("");
+    setDealAmountDraft("0");
+    setDealStageDraft("lead");
+    setDealPending(false);
+    setDealFormError(null);
+    setTaskDueDraft("");
+    setTaskPending(false);
+    setTaskFormError(null);
+    setContactIndex(null);
+    setCustomKey(null);
+    setCopyMessage("");
+  };
   const loadDeals = (cursor?: string) => {
     const req = ++dealsRequest.current;
     setDealsLoading(true);
@@ -1175,16 +1210,19 @@ function CustomerWorkspace({
       .finally(() => { if (req === dealsRequest.current) setDealsLoading(false); });
   };
   const refreshRelated = () => {
+    if (accessBlocked.current) return;
     loadDeals();
     setTasksError(null);
+    const req = ++tasksRequest.current;
     void hostActions.listTasks(scope, { customerId: recordId, limit: 100 })
-      .then((res) => setTasks(res.tasks))
+      .then((res) => { if (req === tasksRequest.current) setTasks(res.tasks); })
       .catch((err: unknown) => {
+        if (req !== tasksRequest.current) return;
         if (err instanceof ApiError && (err.status === 400 || err.status === 404)) setTasks([]);
         else setTasksError(friendlyError(err));
       });
   };
-  const taskMutation = useCustomer360Mutation(scope, refreshRelated);
+  const taskMutation = useCustomer360Mutation(scope, refreshRelated, onAccessLost);
   useEffect(() => {
     setMode("view");
     setMergeOpen(false);
@@ -1201,6 +1239,7 @@ function CustomerWorkspace({
     }
     return () => {
       dealsRequest.current += 1;
+      tasksRequest.current += 1;
     };
   }, [recordId, scope, viewer.operator, data !== null]);
   useEffect(() => {
@@ -1234,8 +1273,8 @@ function CustomerWorkspace({
   const initials = view
     ? view.displayName.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("")
     : "";
-  const reload = () => { void recordStore.refresh(); };
-  const ready = error === null && viewer.operator === true && record !== null && view !== null;
+  const reload = () => { accessBlocked.current = false; setAccessLost(false); void recordStore.refresh(); };
+  const ready = !accessLost && error === null && viewer.operator === true && record !== null && view !== null;
   const openContact = (index: number | null) => {
     rememberEditOpener();
     setEditRecord(record);
@@ -1561,7 +1600,8 @@ function CustomerWorkspace({
         )}
         <span role="status">{copyMessage}</span>
       </header>
-      {data === null && (inFlight || (error === null && viewer.operator === true)) ? <Loading>{t("Reading the record…")}</Loading>
+      {accessLost ? <ErrorNotice onRetry={reload}>{t("You do not have access to customer records.")}</ErrorNotice>
+        : data === null && (inFlight || (error === null && viewer.operator === true)) ? <Loading>{t("Reading the record…")}</Loading>
         : error !== null ? <ErrorNotice onRetry={reload}>{error}</ErrorNotice>
           : !ready ? <Notice>{t("You do not have access to customer records.")}</Notice>
             : (
@@ -1576,9 +1616,9 @@ function CustomerWorkspace({
                   onChange={setActiveTab}
                 >
                   {activeTab !== "activity" && activeTab !== "documents" && panels?.[activeTab]}
-                  <div hidden={activeTab !== "overview"}><CustomerSource scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} /></div>
-                  <div hidden={activeTab !== "activity"}><CustomerActivity scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} /></div>
-                  <div hidden={activeTab !== "documents"}><CustomerDocuments scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} /></div>
+                  <div hidden={activeTab !== "overview"}><CustomerSource scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} /></div>
+                  <div hidden={activeTab !== "activity"}><CustomerActivity scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} deals={deals} nextDealCursor={nextDealCursor} dealsLoading={dealsLoading} dealsError={dealsError} loadMoreDeals={() => loadDeals(nextDealCursor ?? undefined)} /></div>
+                  <div hidden={activeTab !== "documents"}><CustomerDocuments scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} /></div>
                 </WorkspaceTabs>
               </>
             )}
