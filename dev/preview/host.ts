@@ -17,10 +17,13 @@ const presentationLocale = (options.get("lang") ?? options.get("locale")) === "z
 // `surface` message, app-kit 0.7.0) and narrows the actions the way the host does.
 const asCanvasSurface = options.get("surface") === "canvas";
 const readOnlyMount = asCanvasSurface || options.get("readonly") === "1";
+// Hosted members retain record writes for authorized records, but not
+// the owner preview commands or the shell drawer callback.
+const hostedMember = options.get("member") === "1";
 const offeredActions = readOnlyMount
   ? fixtureActions.filter(verb => !verb.startsWith("screen.preview.") &&
       (/\.(list|show|render|aggregate)$/.test(verb) || verb === "audience.preview" || verb.startsWith("screen.")))
-  : fixtureActions;
+  : hostedMember ? fixtureActions.filter(verb => verb !== "screen.preview.show" && verb !== "screen.preview.clear") : fixtureActions;
 if (canvas !== null) {
   document.documentElement.dataset.canvas = "";
   document.documentElement.style.setProperty("--canvas-width", `${canvas}px`);
@@ -28,13 +31,11 @@ if (canvas !== null) {
 
 const frame = document.querySelector<HTMLIFrameElement>("#crm-frame")!;
 const status = document.querySelector<HTMLElement>("#preview-status")!;
+const panel = document.querySelector<HTMLDialogElement>("#preview-drawer")!;
 const previews = new Map<string, { node: HTMLIFrameElement; anchor: { x: number; y: number; w: number; h: number } }>();
 
-/**
- * The one CRM frame proves its own MessagePort bridge nonce. No
- * parent_action_token or native parent proof is simulated here — this is a
- * local presentation harness, not an authorization authority.
- */
+// Each fixture frame proves its own bridge nonce. The deployed host also
+// vets an inherited parent action token; this preview has no live rights.
 interface Conn {
   nonce: string;
   frame: HTMLIFrameElement;
@@ -65,6 +66,43 @@ function pushAll() {
 }
 
 const primary: Conn = { nonce: randomNonce(), frame, port: null };
+let drawer: (Conn & { surface: string; context: unknown }) | null = null;
+const frameSrc = (nonce: string) => `./frame.html?nonce=${nonce}${options.has("theme") ? `&theme=${encodeURIComponent(options.get("theme")!)}` : ""}`;
+
+function sendSurface(conn: Conn) {
+  conn.port?.postMessage(conn === drawer
+    ? { v: 1, op: "surface", role: "drawer", modal: false, surface: drawer.surface }
+    : asCanvasSurface
+      ? { v: 1, op: "surface", role: "canvas", modal: false, readOnly: true }
+      : { v: 1, op: "surface", role: "primary", modal: drawer !== null, ...(readOnlyMount ? { readOnly: true } : {}) });
+}
+
+function closeDrawer() {
+  if (!drawer) return;
+  drawer.port?.close();
+  drawer.frame.remove();
+  drawer = null;
+  panel.close();
+  sendSurface(primary);
+}
+
+function openDrawer(surface: string, context: unknown) {
+  if (drawer !== null) throw new ApiError("A local drawer is already open.", 409);
+  const child = document.createElement("iframe");
+  const nonce = randomNonce();
+  child.title = "CRM drawer — local fixtures";
+  child.src = frameSrc(nonce);
+  drawer = { frame: child, nonce, port: null, surface, context };
+  panel.append(child);
+  panel.showModal();
+  sendSurface(primary);
+}
+
+document.querySelector("#preview-drawer-close")!.addEventListener("click", closeDrawer);
+panel.addEventListener("cancel", (event) => { event.preventDefault(); closeDrawer(); });
+panel.addEventListener("click", (event) => {
+  if (event.target === panel && event.clientX < panel.getBoundingClientRect().left) closeDrawer();
+});
 
 function positionPreviews() {
   const outer = frame.getBoundingClientRect();
@@ -141,7 +179,7 @@ function reply(conn: Conn, request: { op: string; id: string }, data: unknown) {
 
 function handle(conn: Conn, request: Record<string, unknown>) {
   if (request?.v === 1 && request.op === "ready") {
-    if (asCanvasSurface) conn.port?.postMessage({ v: 1, op: "surface", role: "canvas", modal: false, readOnly: true });
+    sendSurface(conn);
     sendProjection(conn);
     status.textContent = readOnlyMount ? "Local fixture data · read-only" : "Local fixture data · editing enabled";
     return;
@@ -151,6 +189,22 @@ function handle(conn: Conn, request: Record<string, unknown>) {
   const call = request as { op: "call" | "slot"; id: string; verb: string; args: Record<string, unknown> };
   try {
     if (call.op !== "call") throw unavailable();
+    if (call.verb === "screen.drawer.open" && conn === primary && !readOnlyMount && !hostedMember) {
+      const surface = call.args.surface;
+      if (typeof surface !== "string" || !["customer", "deal", "task", "segment"].includes(surface)) throw new ApiError("Invalid local drawer.", 400);
+      openDrawer(surface, call.args.context ?? null);
+      reply(conn, call, { mode: "drawer", surface });
+      return;
+    }
+    if (call.verb === "screen.drawer.context" && drawer && conn === drawer) {
+      reply(conn, call, { context: drawer.context });
+      return;
+    }
+    if (call.verb === "screen.drawer.close" && drawer && (conn === drawer || conn === primary)) {
+      reply(conn, call, { mode: "outlet" });
+      closeDrawer();
+      return;
+    }
     if (!offeredActions.includes(call.verb)) throw unavailable();
     if (call.verb === "screen.route.patch") {
       const patch = call.args;
@@ -180,8 +234,8 @@ window.addEventListener("message", event => {
   if (event.origin !== location.origin) return;
   const message = event.data;
   if (!message || message.v !== 1 || message.op !== "init" || message.tag !== "crm" || typeof message.bridge_nonce !== "string" || message.generation !== 1 || event.ports.length !== 1) return;
-  const conn = primary;
-  if (event.source !== frame.contentWindow || message.bridge_nonce !== conn.nonce) return;
+  const conn = [primary, drawer].find(candidate => candidate?.frame.contentWindow === event.source && candidate?.nonce === message.bridge_nonce);
+  if (!conn) return;
   const connection = event.ports[0];
   conn.port?.close();
   conn.port = connection;
@@ -202,6 +256,6 @@ window.addEventListener("popstate", () => {
   route = readRoute();
   pushAll();
 });
-window.addEventListener("pagehide", () => { primary.port?.close(); });
-frame.src = `./frame.html?nonce=${primary.nonce}${options.has("theme") ? `&theme=${encodeURIComponent(options.get("theme")!)}` : ""}`;
-if (import.meta.hot) import.meta.hot.dispose(() => { frameResize.disconnect(); primary.port?.close(); });
+window.addEventListener("pagehide", () => { primary.port?.close(); drawer?.port?.close(); });
+frame.src = frameSrc(primary.nonce);
+if (import.meta.hot) import.meta.hot.dispose(() => { frameResize.disconnect(); closeDrawer(); primary.port?.close(); });

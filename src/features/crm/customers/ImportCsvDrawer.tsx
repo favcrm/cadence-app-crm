@@ -254,6 +254,7 @@ export default function ImportCsvDrawer({ scope, onClose, onImported }: ImportCs
 
   return (
     <FrameDrawer
+      local
       kind="customer"
       label={t("Import CSV")}
       title={t("Import customers from CSV")}

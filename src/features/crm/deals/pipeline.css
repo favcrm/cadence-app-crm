@@ -1,0 +1,63 @@
+.crm .crm-pipeline-stages {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.125rem 0.25rem;
+}
+
+.crm .crm-pipeline-stage {
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  border-bottom: 1px solid var(--color-ink-700);
+  border-radius: 0.25rem 0.25rem 0 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.crm .crm-pipeline-stage > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.25rem;
+  font-size: var(--text-label);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.crm .crm-pipeline-stage small {
+  display: block;
+  color: var(--color-ink-400);
+  font-size: var(--text-micro);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.crm .crm-pipeline-stage[aria-pressed="true"] {
+  background: var(--color-ink-800);
+  box-shadow: inset 0 -2px var(--color-accent);
+}
+
+.crm .crm-pipeline-stage:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .crm .crm-pipeline-stage:hover {
+    background: var(--color-ink-800);
+  }
+}
+
+@container (max-width: 36rem) {
+  .crm .crm-pipeline-stages {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (forced-colors: active) {
+  .crm .crm-pipeline-stage[aria-pressed="true"] {
+    border-bottom: 2px solid Highlight;
+  }
+}

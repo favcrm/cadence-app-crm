@@ -1,12 +1,14 @@
 import { useLocale } from "../locale";
 import { ApiError,Button,DataTable,Detail,EmptyState,ErrorNotice,Field,Loading,Notice,Resource,Select,useQuery } from "@cadence/screen-ui";
-import { useEffect,useRef,useState } from "react";
+import { useEffect,useId,useRef,useState } from "react";
 import FrameDrawer from "../FrameDrawer";
 import ImportCsvDrawer from "./ImportCsvDrawer";
 import MergeCustomerDrawer from "./MergeCustomerDrawer";
 import { CustomerActivity, CustomerDocuments, CustomerSource, useCustomer360Mutation } from "./Customer360";
 import WorkspaceTabs from "../WorkspaceTabs";
-import { onScopeRetired } from "../../../bridge/scope";
+import { onScopeRetired,useScreenSurface } from "../../../bridge/scope";
+import { patchRoute } from "../../../bridge/route";
+import { openCrmDrawer,type CustomerAction,type CustomerDrawerTarget } from "../drawer";
 import { readCustomerList,useListMemory } from "../listMemory";
 import { hasParams,queryPatch,readQueryParams,type QueryParams } from "../../../domain/routeParams";
 import { useRouteParams,useRouteParamSync } from "../useRouteParams";
@@ -55,6 +57,7 @@ import { canEditCustomer, type Viewer } from "../viewer";
 export default function Customers({
   scope,
   viewer,
+  canDriveDrawer,
   view,
   recordId,
   onView,
@@ -65,6 +68,7 @@ export default function Customers({
   /** CAD-813: the operator's newest chat message daemon-stamped with
    *  this scope — passed through to Campaigns untouched. */
   viewer: Viewer;
+  canDriveDrawer: boolean;
   view: "list" | "new";
   recordId: string | null;
   onView: (view: "list" | "new") => void;
@@ -106,8 +110,8 @@ export default function Customers({
             scope={scope}
             recordId={recordId}
             viewer={viewer}
+            canDriveDrawer={canDriveDrawer}
             onClose={() => onSelect(null)}
-            onMerged={(targetId) => onSelect(targetId)}
           />
         )}
         {view === "new" && (
@@ -318,9 +322,9 @@ function CustomerList({
                 onChange={setConsentFilter}
                 options={[
                   { value: "", label: t("Email consent: any") },
-                  { value: "granted", label: "Granted" },
-                  { value: "unknown", label: "Unknown" },
-                  { value: "denied", label: "Withdrawn" },
+                  { value: "granted", label: t("Granted") },
+                  { value: "unknown", label: t("Unknown") },
+                  { value: "denied", label: t("Withdrawn") },
                 ]}
                 aria-label={t("Filter by email consent")}
               />
@@ -1095,18 +1099,20 @@ function CustomerWorkspace({
   scope,
   recordId,
   viewer,
+  canDriveDrawer,
   onClose,
-  onMerged,
 }: {
   scope: HostScope;
   recordId: string;
   viewer: Viewer;
+  canDriveDrawer: boolean;
   onClose: () => void;
-  onMerged: (targetId: string) => void;
 }) {
   const { t } = useLocale();
   const customer360Actions = ["source.set", "note.create", "note.archive", "activity.log", "task.create", "task.update", "quote.create", "quote.update", "quote.transition", "accounting.link", "invoice.draft_from_quote"];
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const moreActionsButton = useRef<HTMLButtonElement>(null);
+  const moreActionsId = useId();
   const [activeTab, setActiveTab] = useState<CustomerTab>("overview");
   const [copyMessage, setCopyMessage] = useState("");
   const openTab = (tab: CustomerTab) => {
@@ -1123,23 +1129,17 @@ function CustomerWorkspace({
   const { data, error, inFlight } = useQuery(recordStore);
   const [accessLost, setAccessLost] = useState(false);
   const accessBlocked = useRef(false);
-  const writeFence = useRef(0);
-  const editOpener = useRef<{ element: HTMLElement | null; tab: CustomerTab } | null>(null);
-  const workspaceRef = useRef<HTMLElement>(null);
-  const previousMode = useRef("view");
-  useEffect(() => () => {
-    writeFence.current += 1;
-    recordStore.pause();
-  }, [recordStore]);
-  const canWrite = canEditCustomer(viewer, data);
-  const [mode, setMode] = useState<"view" | "edit" | "consent" | "contact" | "custom">("view");
-  const [editRecord, setEditRecord] = useState<HostRecord | null>(null);
-  const [contactIndex, setContactIndex] = useState<number | null>(null);
-  const [customKey, setCustomKey] = useState<string | null>(null);
-  const record = data === null ? null : mode === "view" ? data : editRecord;
-  const [pending, setPending] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [mergeOpen, setMergeOpen] = useState(false);
+  const { modal } = useScreenSurface();
+  const drawerWasOpen = useRef(false);
+  const [drawerFailed, setDrawerFailed] = useState(false);
+  const [inlineEditor, setInlineEditor] = useState<CustomerDrawerTarget | null>(null);
+  useEffect(() => () => recordStore.pause(), [recordStore]);
+  useEffect(() => {
+    if (drawerWasOpen.current && !modal && !accessBlocked.current) void recordStore.refresh();
+    drawerWasOpen.current = modal;
+  }, [modal, recordStore]);
+  const record = data;
+  const canWrite = canEditCustomer(viewer, record);
   const [deals, setDeals] = useState<DealRecord[]>([]);
   const [nextDealCursor, setNextDealCursor] = useState<string | null>(null);
   const [dealsLoading, setDealsLoading] = useState(false);
@@ -1160,16 +1160,10 @@ function CustomerWorkspace({
   const onAccessLost = () => {
     accessBlocked.current = true;
     taskMutation.reset();
-    writeFence.current++;
     dealsRequest.current++;
     tasksRequest.current++;
     recordStore.reset();
     setAccessLost(true);
-    setMode("view");
-    setEditRecord(null);
-    setMergeOpen(false);
-    setPending(false);
-    setFormError(null);
     setDeals([]);
     setNextDealCursor(null);
     setDealsLoading(false);
@@ -1185,8 +1179,8 @@ function CustomerWorkspace({
     setTaskDueDraft("");
     setTaskPending(false);
     setTaskFormError(null);
-    setContactIndex(null);
-    setCustomKey(null);
+    setDrawerFailed(false);
+    setInlineEditor(null);
     setCopyMessage("");
   };
   const loadDeals = (cursor?: string) => {
@@ -1224,10 +1218,6 @@ function CustomerWorkspace({
   };
   const taskMutation = useCustomer360Mutation(scope, refreshRelated, onAccessLost);
   useEffect(() => {
-    setMode("view");
-    setMergeOpen(false);
-    setEditRecord(null);
-    setFormError(null);
     setDeals([]);
     setNextDealCursor(null);
     setDealsLoading(false);
@@ -1242,29 +1232,6 @@ function CustomerWorkspace({
       tasksRequest.current += 1;
     };
   }, [recordId, scope, viewer.operator, data !== null]);
-  useEffect(() => {
-    const wasEditing = previousMode.current !== "view";
-    previousMode.current = mode;
-    if (!wasEditing || mode !== "view") return;
-    const opener = editOpener.current;
-    editOpener.current = null;
-    if (!opener || opener.tab !== activeTab) return;
-    const frame = requestAnimationFrame(() => {
-      const workspace = workspaceRef.current;
-      if (!workspace || !document.hasFocus() || (document.activeElement !== document.body && document.activeElement !== workspace)) return;
-      const target = opener.element;
-      if (target?.isConnected && workspace.contains(target) && target.getClientRects().length > 0 && !target.matches(":disabled")) {
-        target.focus();
-      } else {
-        headingRef.current?.focus();
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [mode, activeTab]);
-
-  const rememberEditOpener = () => {
-    editOpener.current = { element: document.activeElement instanceof HTMLElement ? document.activeElement : null, tab: activeTab };
-  };
 
   const view = record ? viewProfile(record.profile) : null;
   const contacts = record ? readCustomerContacts(record.profile) : null;
@@ -1275,19 +1242,15 @@ function CustomerWorkspace({
     : "";
   const reload = () => { accessBlocked.current = false; setAccessLost(false); void recordStore.refresh(); };
   const ready = !accessLost && error === null && viewer.operator === true && record !== null && view !== null;
-  const openContact = (index: number | null) => {
-    rememberEditOpener();
-    setEditRecord(record);
-    setContactIndex(index);
-    setFormError(null);
-    setMode("contact");
-  };
-  const openCustomField = (key: string | null) => {
-    rememberEditOpener();
-    setEditRecord(record);
-    setCustomKey(key);
-    setFormError(null);
-    setMode("custom");
+  const openEditor = (action: CustomerAction) => {
+    if (!canWrite || !ready || record === null) return;
+    const target: CustomerDrawerTarget = { surface: "customer", id: recordId, revision: record.revision, ...action };
+    if (!canDriveDrawer) {
+      setInlineEditor(target);
+      return;
+    }
+    setDrawerFailed(false);
+    void openCrmDrawer(target).catch(() => setDrawerFailed(true));
   };
   const panels = ready && record !== null && view !== null ? {
     overview: (
@@ -1300,8 +1263,6 @@ function CustomerWorkspace({
               label={t("Customer fields")}
               items={[
                 { key: "type", term: t("Customer type"), value: view.customerType === "" ? t("Not specified") : t(view.customerType === "person" ? "Person" : "Organization") },
-                { key: "email", term: t("Email"), value: <span className="num">{view.email ?? "—"}</span> },
-                { key: "phone", term: t("Phone"), value: <span className="num">{view.phone ?? "—"}</span> },
                 { key: "website", term: t("Website"), value: view.website ?? "—" },
                 { key: "tags", term: t("Tags"), value: view.tags.length > 0 ? view.tags.join(", ") : "—" },
               ]}
@@ -1311,7 +1272,7 @@ function CustomerWorkspace({
             <div className="customer-section-heading">
               <h4>{t("Contacts")}</h4>
               {canWrite && contacts !== null && contacts.length < 50 && (
-                <Button size="sm" onClick={() => openContact(null)}>{t("Add contact")}</Button>
+                <Button size="sm" onClick={() => openEditor({ mode: "contact", index: null })}>{t("Add contact")}</Button>
               )}
             </div>
             {contacts === null ? (
@@ -1328,42 +1289,51 @@ function CustomerWorkspace({
                       {contact.email && <p className="num">{contact.email}</p>}
                       {contact.phone && <p className="num">{contact.phone}</p>}
                     </div>
-                    {canWrite && <Button size="sm" aria-label={`${t("Edit contact")} ${contact.name}`} onClick={() => openContact(index)}>{t("Edit")}</Button>}
+                    {canWrite && <Button size="sm" aria-label={`${t("Edit contact")} ${contact.name}`} onClick={() => openEditor({ mode: "contact", index })}>{t("Edit")}</Button>}
                   </li>
                 ))}
               </ul>
             )}
           </section>
-          <section className="crm-sect" aria-label={t("Consent")}>
-            <h4>{t("Consent")}</h4>
-            <div className="crm-consent-cards">
-              <div className="card px-3 py-2" data-consent="email">
-                <div className="text-label text-ink-300">{t("Email marketing")}</div>
-                <span className={`chip ${view.consentEmail === "granted" ? "crm-consent-ok" : ""}`}>{t(consentLabel(view.consentEmail))}</span>
-                <div className="text-micro text-ink-500">
-                  {t(view.consentEmail === "granted" ? "Can receive campaigns" : "No marketing until granted")}
-                </div>
-              </div>
-              <div className="card px-3 py-2" data-consent="sms">
-                <div className="text-label text-ink-300">{t("SMS marketing")}</div>
-                <span className={`chip ${view.consentSms === "granted" ? "crm-consent-ok" : ""}`}>{t(consentLabel(view.consentSms))}</span>
-                <div className="text-micro text-ink-500">{t(view.consentSms === null ? "Not recorded" : "Per customer choice")}</div>
-              </div>
+        </div>
+        <div className="customer-summary-panel">
+          <section className="crm-sect" aria-label={t("Marketing consent")}>
+            <div className="customer-section-heading">
+              <h4>{t("Marketing consent")}</h4>
+              {canWrite && (
+                <Button size="sm" variant="ghost" onClick={() => openEditor({ mode: "consent" })}>{t("Record consent")}</Button>
+              )}
             </div>
+            <dl className="customer-consent">
+              <div data-consent="email">
+                <dt>{t("Email marketing")}</dt>
+                <dd>
+                  <span className="chip" data-tone={view.consentEmail === "granted" ? "ok" : undefined}>{t(consentLabel(view.consentEmail))}</span>
+                  <span className="text-micro text-ink-400">{t(view.consentEmail === "granted" ? "Can receive campaigns" : "No marketing until granted")}</span>
+                </dd>
+              </div>
+              <div data-consent="sms">
+                <dt>{t("SMS marketing")}</dt>
+                <dd>
+                  <span className="chip" data-tone={view.consentSms === "granted" ? "ok" : undefined}>{t(consentLabel(view.consentSms))}</span>
+                  <span className="text-micro text-ink-400">{t(view.consentSms === null ? "Not recorded" : "Per customer choice")}</span>
+                </dd>
+              </div>
+            </dl>
+          </section>
+          <section className="crm-sect" aria-label={t("Recent activity")}>
+            <div className="customer-section-heading">
+              <h4>{t("Recent activity")}</h4>
+              <Button size="sm" variant="ghost" onClick={() => openTab("activity")}>{t("View all activity")}</Button>
+            </div>
+            <p className="text-secondary text-ink-400">{t("Open Activity to see available history and coverage.")}</p>
+            <div className="customer-section-heading">
+              <h4>{t("Documents")}</h4>
+              <Button size="sm" variant="ghost" onClick={() => openTab("documents")}>{t("View quotes and invoices")}</Button>
+            </div>
+            <p className="text-secondary text-ink-400">{t("Quotes are managed in CRM. Invoices belong to Accounting.")}</p>
           </section>
         </div>
-        <aside className="customer-activity-panel" aria-label={t("Recent activity")}>
-          <div className="customer-section-heading">
-            <h4>{t("Recent activity")}</h4>
-            <Button size="sm" onClick={() => openTab("activity")}>{t("View all activity")}</Button>
-          </div>
-          <p className="text-secondary text-ink-400">{t("Open Activity to see available history and coverage.")}</p>
-          <div className="customer-section-heading">
-            <h4>{t("Documents")}</h4>
-            <Button size="sm" onClick={() => openTab("documents")}>{t("View quotes and invoices")}</Button>
-          </div>
-          <p className="text-secondary text-ink-400">{t("Quotes are managed in CRM. Invoices belong to Accounting.")}</p>
-        </aside>
       </div>
     ),
     deals: (
@@ -1498,7 +1468,7 @@ function CustomerWorkspace({
         <div className="customer-section-heading">
           <h4>{t("Custom fields")}</h4>
           {canWrite && customFields !== null && Object.keys(customFields).length < 64 && (
-            <Button size="sm" onClick={() => openCustomField(null)}>{t("Add field")}</Button>
+            <Button size="sm" onClick={() => openEditor({ mode: "custom", key: null })}>{t("Add field")}</Button>
           )}
         </div>
         {customFields === null ? (
@@ -1514,7 +1484,7 @@ function CustomerWorkspace({
                   <p>{field.type === "boolean" ? t(field.value ? "Yes" : "No") : String(field.value)}</p>
                   <p className="num">{key}</p>
                 </div>
-                {canWrite && <Button size="sm" aria-label={`${t("Edit field")} ${field.label}`} onClick={() => openCustomField(key)}>{t("Edit")}</Button>}
+                {canWrite && <Button size="sm" aria-label={`${t("Edit field")} ${field.label}`} onClick={() => openEditor({ mode: "custom", key })}>{t("Edit")}</Button>}
               </li>
             ))}
           </ul>
@@ -1540,66 +1510,59 @@ function CustomerWorkspace({
     ),
   } : null;
 
-  const save = (profile: Record<string, unknown>, provenance?: { method: ConsentMethod; note?: string }) => {
-    if (!ready || !canWrite || record === null) return;
-    const fence = writeFence.current;
-    setPending(true);
-    setFormError(null);
-    void hostActions
-      .update(scope, recordId, record.revision, profile, provenance)
-      .then((next) => {
-        if (writeFence.current !== fence) return;
-        recordStore.write(() => next);
-        setMode("view");
-      })
-      .catch((e: unknown) => { if (writeFence.current === fence) setFormError(friendlyError(e)); })
-      .finally(() => { if (writeFence.current === fence) setPending(false); });
-  };
-
   return (
-    <section ref={workspaceRef} className="customer-workspace" aria-label={t("Customer details")}>
+    <section className="customer-workspace" aria-label={t("Customer details")}>
       <button type="button" className="lnk customer-back" onClick={onClose}>← {t("All customers")}</button>
       <header className="customer-header">
         <div className="customer-heading">
           {ready && initials && <span className="customer-avatar" aria-hidden="true">{initials}</span>}
           <div>
-            <p className="text-micro text-ink-500">{t("Customer")}</p>
-            <h3 ref={headingRef} tabIndex={-1} data-outlet-heading className="text-cardtitle font-medium text-ink-100">
+            <h3 ref={headingRef} tabIndex={-1} data-outlet-heading className="customer-name font-medium text-ink-100">
               {ready && view ? view.displayName : t("Customer details")}
             </h3>
-            {ready && view && <p className="customer-contact text-label text-ink-400">{[view.email, view.phone].filter(Boolean).join(" · ")}</p>}
+            {ready && view && (view.email || view.phone) && (
+              <div className="customer-contact text-label text-ink-400">
+                {view.email && (
+                  <span className="customer-email">
+                    <span>{view.email}</span>
+                    <Button size="sm" variant="ghost" onClick={() => {
+                      setCopyMessage("");
+                      if (!navigator.clipboard?.writeText) {
+                        setCopyMessage(t("Could not copy email."));
+                        return;
+                      }
+                      void navigator.clipboard.writeText(view.email ?? "").then(
+                        () => setCopyMessage(t("Email copied.")),
+                        () => setCopyMessage(t("Could not copy email.")),
+                      );
+                    }}>{t("Copy email")}</Button>
+                  </span>
+                )}
+                {view.phone && <span className="num">{view.phone}</span>}
+              </div>
+            )}
+            <span role="status" className="text-micro text-ink-400">{copyMessage}</span>
           </div>
         </div>
-        {ready && (canWrite || view?.email) && (
+        {ready && canWrite && (
           <div className="customer-actions">
-            {view?.email && (
-              <Button size="sm" onClick={() => {
-                setCopyMessage("");
-                if (!navigator.clipboard?.writeText) {
-                  setCopyMessage(t("Could not copy email."));
-                  return;
-                }
-                void navigator.clipboard.writeText(view.email ?? "").then(
-                  () => setCopyMessage(t("Email copied.")),
-                  () => setCopyMessage(t("Could not copy email.")),
-                );
-              }}>
-                {t("Copy email")}
-              </Button>
-            )}
-            {canWrite && (
+            <Button size="sm" variant="primary" onClick={() => openEditor({ mode: "edit" })}>{t("Edit")}</Button>
+            {viewer.canMerge && (
               <>
-                {viewer.canMerge && (
-                  <Button size="sm" onClick={() => setMergeOpen(true)}>{t("Merge duplicate")}</Button>
-                )}
-                <Button size="sm" onClick={() => { rememberEditOpener(); setEditRecord(record); setMode("consent"); setFormError(null); }}>{t("Record consent")}</Button>
-                <Button size="sm" variant="primary" onClick={() => { rememberEditOpener(); setEditRecord(record); setMode("edit"); setFormError(null); }}>{t("Edit")}</Button>
+                <button ref={moreActionsButton} type="button" className="btn btn-sm" aria-label={t("More actions")} title={t("More actions")} popoverTarget={moreActionsId}>⋯</button>
+                <div id={moreActionsId} popover="auto" className="customer-action-menu">
+                  <Button size="sm" variant="ghost" onClick={(event) => {
+                    event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                    moreActionsButton.current?.focus({ preventScroll: true });
+                    openEditor({ mode: "merge" });
+                  }}>{t("Merge duplicate")}</Button>
+                </div>
               </>
             )}
           </div>
         )}
-        <span role="status">{copyMessage}</span>
       </header>
+      {drawerFailed && <ErrorNotice>{t("Could not open this drawer.")}</ErrorNotice>}
       {accessLost ? <ErrorNotice onRetry={reload}>{t("You do not have access to customer records.")}</ErrorNotice>
         : data === null && (inFlight || (error === null && viewer.operator === true)) ? <Loading>{t("Reading the record…")}</Loading>
         : error !== null ? <ErrorNotice onRetry={reload}>{error}</ErrorNotice>
@@ -1622,18 +1585,69 @@ function CustomerWorkspace({
                 </WorkspaceTabs>
               </>
             )}
-      {mode !== "view" && canWrite && ready && record !== null && (
+      {ready && canWrite && inlineEditor && (
+        <CustomerDrawerScreen scope={scope} viewer={viewer} target={inlineEditor} onClose={() => {
+          setInlineEditor(null);
+          void recordStore.refresh();
+        }} />
+      )}
+    </section>
+  );
+}
+
+export function CustomerDrawerScreen({ scope, viewer, target, onClose }: {
+  scope: HostScope;
+  viewer: Viewer;
+  target: CustomerDrawerTarget;
+  onClose: () => void;
+}) {
+  const { t } = useLocale();
+  const { id, revision, mode } = target;
+  const [store] = useState(() => new Resource(
+    () => hostActions.show(scope, id),
+    { discardOnError: customerAccessRefused },
+  ));
+  const { data: record, error } = useQuery(store);
+  const [pending, setPending] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  useEffect(() => () => store.pause(), [store]);
+  if (error !== null) return <ErrorNotice onRetry={() => { void store.refresh(); }}>{error}</ErrorNotice>;
+  if (record === null) return <Loading>{t("Reading the record…")}</Loading>;
+  if (!canEditCustomer(viewer, record) || (mode === "merge" && !viewer.canMerge)) {
+    return <Notice state="read-only">{t("You can view this customer, but cannot edit it.")}</Notice>;
+  }
+  if (record.revision !== revision) return <ErrorNotice>{t("This record changed. Close the drawer and reopen it.")}</ErrorNotice>;
+  if (mode === "merge") {
+    return <MergeCustomerDrawer scope={scope} source={record} onClose={onClose} onMerged={(targetId) => {
+      void patchRoute({ view: "list", record_id: targetId }).catch(onClose);
+    }} />;
+  }
+  const view = viewProfile(record.profile);
+  const contacts = mode === "contact" ? readCustomerContacts(record.profile) : null;
+  const customFields = mode === "custom" ? readCustomerCustomFields(record.profile) : null;
+  const contactIndex = mode === "contact" ? target.index : null;
+  const customKey = mode === "custom" ? target.key : null;
+  const save = (profile: Record<string, unknown>, provenance?: { method: ConsentMethod; note?: string }) => {
+    if (pending) return;
+    setPending(true);
+    setFormError(null);
+    void hostActions.update(scope, id, revision, profile, provenance).then(
+      onClose,
+      (e: unknown) => { setFormError(friendlyError(e)); setPending(false); },
+    );
+  };
+  return (
         <FrameDrawer
           kind="customer-edit"
           label={t("Customer details")}
-          title={view?.displayName ?? t("Customer details")}
+          title={view.displayName}
           tabs={[]}
           edit={mode === "edit"
             ? {
                 formId: "crm-customer-edit",
                 title: t("Edit profile — saving is refused if the record changed since you opened it"),
                 pending,
-                onCancel: () => setMode("view"),
+                onCancel: onClose,
                 body: (
                   <CustomerForm
                     key={record.revision}
@@ -1661,7 +1675,7 @@ function CustomerWorkspace({
                 title: t("Record consent"),
                 saveLabel: t("Save consent"),
                 pending,
-                onCancel: () => setMode("view"),
+                onCancel: onClose,
                 body: (
                   <ConsentForm
                     key={record.revision}
@@ -1677,7 +1691,7 @@ function CustomerWorkspace({
                 title: t(contactIndex === null ? "Add contact" : "Edit contact"),
                 saveLabel: t("Save contact"),
                 pending,
-                onCancel: () => setMode("view"),
+                onCancel: onClose,
                 body: contacts === null ? <Notice>{t("Contacts are unavailable for this record.")}</Notice> : (
                   <ContactForm
                     key={`${record.revision}-${contactIndex ?? "new"}`}
@@ -1712,7 +1726,7 @@ function CustomerWorkspace({
                 title: t(customKey === null ? "Add field" : "Edit field"),
                 saveLabel: t("Save field"),
                 pending,
-                onCancel: () => setMode("view"),
+                onCancel: onClose,
                 body: customFields === null ? <Notice>{t("Custom fields are unavailable for this record.")}</Notice> : (
                   <CustomFieldForm
                     key={`${record.revision}-${customKey ?? "new"}`}
@@ -1743,20 +1757,7 @@ function CustomerWorkspace({
                 ),
               }
           }
-          onClose={() => setMode("view")}
+          onClose={onClose}
         />
-      )}
-      {ready && mergeOpen && canWrite && viewer.canMerge && record !== null && (
-        <MergeCustomerDrawer
-          scope={scope}
-          source={record}
-          onClose={() => setMergeOpen(false)}
-          onMerged={(targetId) => {
-            setMergeOpen(false);
-            onMerged(targetId);
-          }}
-        />
-      )}
-    </section>
   );
 }

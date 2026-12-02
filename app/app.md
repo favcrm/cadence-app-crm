@@ -1,7 +1,7 @@
 ---
 app: crm
 title: CRM
-version: '0.9.0'
+version: '0.9.1'
 summary: Customer 360 with activity, acquisition, notes, follow-ups, quotes and linked Accounting invoices; sending stays an operator-run host action.
 needs:
   connections: []
