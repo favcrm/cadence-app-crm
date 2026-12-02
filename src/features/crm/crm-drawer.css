@@ -300,6 +300,7 @@ main.crm[data-crm-drawer] > :not(.crm-drawer-content) { margin: 1rem; }
   border: 1px solid var(--color-ink-800);
   box-shadow: none;
   transform: none;
+  animation: none;
 }
 [data-crm-drawer] .crm-drawer-content .crm-drawer.crm-drawer-shell {
   height: 100%;

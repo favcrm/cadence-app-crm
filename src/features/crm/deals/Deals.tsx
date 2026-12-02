@@ -430,7 +430,7 @@ function DealFormDrawer({
       {formError && <ErrorNotice>{formError}</ErrorNotice>}
       {existing && (
         <button type="button" className="lnk" onClick={() => {
-          void patchRoute({ section: "customers", view: "list", record_id: existing.customerId, segment_id: null, params: {} })
+          void patchRoute({ section: "customers", view: "list", record_id: existing.customerId, segment_id: null })
             .catch((err: unknown) => setFormError(hostErrorText(err, t("Could not open customer."))));
         }}>
           {t("Open linked customer")}

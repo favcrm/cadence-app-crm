@@ -53,6 +53,10 @@ export default function CrmScreen() {
   </NavigationProvider></CrmLocaleProvider>;
 }
 
+// Hosted CRM member receipts retain records.create, but the host removes
+// the owner-only preview commands and does not admit shell drawers.
+const hasOwnerMount = (actions: readonly string[]) => actions.includes("screen.preview.show");
+
 function screenViewer(actions: string[], section: CrmSection, readOnly: boolean, canvas = false) {
   const prefix = section === "segments" ? "segments" : section === "campaigns" ? "content" : "records";
   const viewer = {
@@ -63,7 +67,7 @@ function screenViewer(actions: string[], section: CrmSection, readOnly: boolean,
     ),
     canCreate: !readOnly && actions.includes("records.create"),
     canUpdate: !readOnly && actions.includes("records.update"),
-    canMerge: !readOnly && actions.includes("records.merge"),
+    canMerge: !readOnly && hasOwnerMount(actions) && actions.includes("records.merge"),
   };
   return viewer;
 }
@@ -111,7 +115,8 @@ function CrmWorkspace({ snapshot, surface, gated }: { snapshot: ScopeSnapshot; s
     if (named !== null) void patchRoute({ view: "list", record_id: named, params: {} }).catch(() => undefined);
   }, [named, current.section]);
 
-  const shellOwnsDrawer = gated === null && viewer.operator && !viewer.readOnly &&
+  const canDriveDrawer = !canvas && !surface.readOnly && hasOwnerMount(actions);
+  const shellOwnsDrawer = canDriveDrawer && gated === null && viewer.operator && !viewer.readOnly &&
     (current.section === "deals" || current.section === "tasks" || current.section === "segments");
   const routed: RoutedDrawerTarget | null = !shellOwnsDrawer ? null
     : current.section === "segments" ? current.record_id === null ? null : { surface: "segment", id: current.record_id }
@@ -177,7 +182,7 @@ function CrmWorkspace({ snapshot, surface, gated }: { snapshot: ScopeSnapshot; s
     {gated ? (
       <OwnerOnly section={gated} />
     ) : current.section === "customers" ? (
-      <Customers {...props} onRecordCreated={onRecordCreated} />
+      <Customers {...props} canDriveDrawer={canDriveDrawer} onRecordCreated={onRecordCreated} />
     ) : current.section === "deals" ? (
       <Deals {...props} drawerRefresh={drawerRefresh} />
     ) : current.section === "tasks" ? (

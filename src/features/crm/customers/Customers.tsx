@@ -57,6 +57,7 @@ import { canEditCustomer, type Viewer } from "../viewer";
 export default function Customers({
   scope,
   viewer,
+  canDriveDrawer,
   view,
   recordId,
   onView,
@@ -67,6 +68,7 @@ export default function Customers({
   /** CAD-813: the operator's newest chat message daemon-stamped with
    *  this scope — passed through to Campaigns untouched. */
   viewer: Viewer;
+  canDriveDrawer: boolean;
   view: "list" | "new";
   recordId: string | null;
   onView: (view: "list" | "new") => void;
@@ -108,6 +110,7 @@ export default function Customers({
             scope={scope}
             recordId={recordId}
             viewer={viewer}
+            canDriveDrawer={canDriveDrawer}
             onClose={() => onSelect(null)}
           />
         )}
@@ -1096,11 +1099,13 @@ function CustomerWorkspace({
   scope,
   recordId,
   viewer,
+  canDriveDrawer,
   onClose,
 }: {
   scope: HostScope;
   recordId: string;
   viewer: Viewer;
+  canDriveDrawer: boolean;
   onClose: () => void;
 }) {
   const { t } = useLocale();
@@ -1127,6 +1132,7 @@ function CustomerWorkspace({
   const { modal } = useScreenSurface();
   const drawerWasOpen = useRef(false);
   const [drawerFailed, setDrawerFailed] = useState(false);
+  const [inlineEditor, setInlineEditor] = useState<CustomerDrawerTarget | null>(null);
   useEffect(() => () => recordStore.pause(), [recordStore]);
   useEffect(() => {
     if (drawerWasOpen.current && !modal && !accessBlocked.current) void recordStore.refresh();
@@ -1174,6 +1180,7 @@ function CustomerWorkspace({
     setTaskPending(false);
     setTaskFormError(null);
     setDrawerFailed(false);
+    setInlineEditor(null);
     setCopyMessage("");
   };
   const loadDeals = (cursor?: string) => {
@@ -1237,8 +1244,13 @@ function CustomerWorkspace({
   const ready = !accessLost && error === null && viewer.operator === true && record !== null && view !== null;
   const openEditor = (action: CustomerAction) => {
     if (!canWrite || !ready || record === null) return;
+    const target: CustomerDrawerTarget = { surface: "customer", id: recordId, revision: record.revision, ...action };
+    if (!canDriveDrawer) {
+      setInlineEditor(target);
+      return;
+    }
     setDrawerFailed(false);
-    void openCrmDrawer({ surface: "customer", id: recordId, revision: record.revision, ...action }).catch(() => setDrawerFailed(true));
+    void openCrmDrawer(target).catch(() => setDrawerFailed(true));
   };
   const panels = ready && record !== null && view !== null ? {
     overview: (
@@ -1297,14 +1309,14 @@ function CustomerWorkspace({
                 <dt>{t("Email marketing")}</dt>
                 <dd>
                   <span className="chip" data-tone={view.consentEmail === "granted" ? "ok" : undefined}>{t(consentLabel(view.consentEmail))}</span>
-                  <span className="text-micro text-ink-500">{t(view.consentEmail === "granted" ? "Can receive campaigns" : "No marketing until granted")}</span>
+                  <span className="text-micro text-ink-400">{t(view.consentEmail === "granted" ? "Can receive campaigns" : "No marketing until granted")}</span>
                 </dd>
               </div>
               <div data-consent="sms">
                 <dt>{t("SMS marketing")}</dt>
                 <dd>
                   <span className="chip" data-tone={view.consentSms === "granted" ? "ok" : undefined}>{t(consentLabel(view.consentSms))}</span>
-                  <span className="text-micro text-ink-500">{t(view.consentSms === null ? "Not recorded" : "Per customer choice")}</span>
+                  <span className="text-micro text-ink-400">{t(view.consentSms === null ? "Not recorded" : "Per customer choice")}</span>
                 </dd>
               </div>
             </dl>
@@ -1573,6 +1585,12 @@ function CustomerWorkspace({
                 </WorkspaceTabs>
               </>
             )}
+      {ready && canWrite && inlineEditor && (
+        <CustomerDrawerScreen scope={scope} viewer={viewer} target={inlineEditor} onClose={() => {
+          setInlineEditor(null);
+          void recordStore.refresh();
+        }} />
+      )}
     </section>
   );
 }

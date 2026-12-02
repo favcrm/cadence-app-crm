@@ -17,10 +17,13 @@ const presentationLocale = (options.get("lang") ?? options.get("locale")) === "z
 // `surface` message, app-kit 0.7.0) and narrows the actions the way the host does.
 const asCanvasSurface = options.get("surface") === "canvas";
 const readOnlyMount = asCanvasSurface || options.get("readonly") === "1";
+// Hosted members retain record writes for authorized records, but not
+// the owner preview commands or the shell drawer callback.
+const hostedMember = options.get("member") === "1";
 const offeredActions = readOnlyMount
   ? fixtureActions.filter(verb => !verb.startsWith("screen.preview.") &&
       (/\.(list|show|render|aggregate)$/.test(verb) || verb === "audience.preview" || verb.startsWith("screen.")))
-  : fixtureActions;
+  : hostedMember ? fixtureActions.filter(verb => verb !== "screen.preview.show" && verb !== "screen.preview.clear") : fixtureActions;
 if (canvas !== null) {
   document.documentElement.dataset.canvas = "";
   document.documentElement.style.setProperty("--canvas-width", `${canvas}px`);
@@ -186,7 +189,7 @@ function handle(conn: Conn, request: Record<string, unknown>) {
   const call = request as { op: "call" | "slot"; id: string; verb: string; args: Record<string, unknown> };
   try {
     if (call.op !== "call") throw unavailable();
-    if (call.verb === "screen.drawer.open" && conn === primary && !readOnlyMount) {
+    if (call.verb === "screen.drawer.open" && conn === primary && !readOnlyMount && !hostedMember) {
       const surface = call.args.surface;
       if (typeof surface !== "string" || !["customer", "deal", "task", "segment"].includes(surface)) throw new ApiError("Invalid local drawer.", 400);
       openDrawer(surface, call.args.context ?? null);
