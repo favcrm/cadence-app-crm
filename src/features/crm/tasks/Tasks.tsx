@@ -3,12 +3,16 @@ import { ApiError, Button, DataTable, EmptyState, ErrorNotice, Field, Loading, N
 import { useEffect, useState } from "react";
 import FrameDrawer from "../FrameDrawer";
 import { onScopeRetired } from "../../../bridge/scope";
+import { serviceCall } from "../../../bridge/services";
 import { queryPatch, readQueryParams, type QueryParams } from "../../../domain/routeParams";
 import { useRouteParams, useRouteParamSync } from "../useRouteParams";
 import { QueryRefresh, useCrmQuery } from "../resources";
 import {
   TASK_STATUSES,
   hostActions,
+  assertRecordId,
+  assertScope,
+  parseTaskRecord,
   type HostScope,
   type TaskRecord,
   type TaskStatus,
@@ -35,6 +39,7 @@ export default function Tasks({
   recordId,
   onView,
   onSelect,
+  drawerRefresh,
 }: {
   scope: HostScope;
   viewer: Viewer;
@@ -42,6 +47,7 @@ export default function Tasks({
   recordId: string | null;
   onView: (view: "list" | "new") => void;
   onSelect: (recordId: string | null) => void;
+  drawerRefresh?: number;
 }) {
   const { t } = useLocale();
   const routeParams = useRouteParams();
@@ -121,7 +127,7 @@ export default function Tasks({
     return () => {
       active = false;
     };
-  }, [scope, viewer.operator, committed, statusFilter, reloadNonce, t]);
+  }, [scope, viewer.operator, committed, statusFilter, reloadNonce, drawerRefresh, t]);
 
   const markDone = async (task: TaskRecord) => {
     if (!canWrite || busyId !== null) return;
@@ -192,11 +198,6 @@ export default function Tasks({
       {viewer.operator && !tasksError && tasks.length === 0 && !listState.loading && (
         <EmptyState name="tasks" title={t("No tasks found")}>
           <p>{t("Keep customer follow-ups, callbacks, and closing steps organized here.")}</p>
-          {canWrite && (
-            <Button variant="primary" onClick={() => onView("new")}>
-              {t("New task")}
-            </Button>
-          )}
         </EmptyState>
       )}
       {viewer.operator && tasks.length > 0 && (
@@ -291,6 +292,67 @@ export default function Tasks({
       )}
     </section>
   );
+}
+
+export function TaskDrawerScreen({ scope, viewer, recordId, onClose }: {
+  scope: HostScope;
+  viewer: Viewer;
+  recordId: string | null;
+  onClose: () => void;
+}) {
+  const { t } = useLocale();
+  const [retry, setRetry] = useState(0);
+  const [loaded, setLoaded] = useState<{
+    scope: HostScope;
+    recordId: string | null;
+    task?: TaskRecord;
+    customerNames: Record<string, string>;
+    error?: string;
+  } | null>(null);
+  const canWrite = viewer.operator === true && !viewer.canvas && (viewer.canCreate ?? !viewer.readOnly);
+
+  useEffect(() => {
+    if (viewer.operator !== true || (recordId === null && !canWrite)) return;
+    let active = true;
+    setLoaded(null);
+    const load = async () => {
+      if (recordId !== null) {
+        assertScope(scope);
+        assertRecordId(recordId);
+        const result = await serviceCall<{ record?: unknown }>(scope, "records.show", { table: "tasks", record_id: recordId });
+        return { task: parseTaskRecord(result?.record), customerNames: {} };
+      }
+      const customers = await hostActions.list(scope, { limit: 100 });
+      const customerNames: Record<string, string> = {};
+      for (const rec of customers.records) {
+        const profile = rec.profile as { display_name?: unknown } | null;
+        if (typeof profile?.display_name === "string" && profile.display_name.trim()) {
+          customerNames[rec.id] = profile.display_name;
+        }
+      }
+      return { customerNames };
+    };
+    void load().then((result) => {
+      if (active) setLoaded({ scope, recordId, ...result });
+    }).catch((err: unknown) => {
+      if (active) setLoaded({ scope, recordId, customerNames: {}, error: hostErrorText(err, t("Could not load task.")) });
+    });
+    return () => { active = false; };
+  }, [scope, recordId, viewer.operator, canWrite, retry, t]);
+
+  if (viewer.access === "unavailable") {
+    return <ErrorNotice onRetry={viewer.onRetryAccess}>{t("Could not verify access to customer records.")}</ErrorNotice>;
+  }
+  if (viewer.operator === false || (recordId === null && !canWrite && viewer.operator === true)) {
+    return <Notice>{t("You do not have access to this action.")}</Notice>;
+  }
+  if (viewer.operator !== true || !loaded || loaded.scope !== scope || loaded.recordId !== recordId) {
+    return <Loading>{t("Loading task…")}</Loading>;
+  }
+  if (loaded.error) {
+    return <ErrorNotice onRetry={() => setRetry((n) => n + 1)}>{loaded.error}</ErrorNotice>;
+  }
+  return <TaskFormDrawer scope={scope} customerNames={loaded.customerNames} existing={loaded.task} readOnly={!canWrite} onClose={onClose} onSaved={onClose} />;
 }
 
 function TaskFormDrawer({

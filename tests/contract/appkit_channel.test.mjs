@@ -8,7 +8,7 @@ import { ApiError, sdkMock } from "../support/sdk-mock.mjs";
 mock.module("@cadence/screen-ui", sdkMock);
 
 const { createChannel } = await import("../../src/bridge/channel.ts");
-const { clearScope, getScope, getCanvasReadOnly } = await import("../../src/bridge/scope.ts");
+const { clearScope, getScope, getScreenSurface } = await import("../../src/bridge/scope.ts");
 
 const DIGEST = "sha256:" + "a".repeat(64);
 const boot = {
@@ -189,12 +189,12 @@ test("ownCampaignLeaveState publishes generic v2 leave hints and clears on relea
 test("a frame is not read-only until the host mounts it in the chat canvas", async () => {
   const { channel, host } = await mount();
   try {
-    expect(getCanvasReadOnly()).toBe(false);
+    expect(getScreenSurface()).toMatchObject({ role: "primary", readOnly: false });
     host().postMessage({ v: 1, op: "surface", role: "canvas", modal: false, readOnly: true });
-    await waitFor(() => getCanvasReadOnly(), "canvas surface");
-    expect(channel.bridge.getState().surface).toMatchObject({ role: "canvas", readOnly: true });
+    await waitFor(() => getScreenSurface().role === "canvas", "canvas surface");
+    expect(getScreenSurface()).toMatchObject({ role: "canvas", readOnly: true });
     host().postMessage({ v: 1, op: "surface", role: "primary", modal: false });
-    await waitFor(() => !getCanvasReadOnly(), "primary surface");
+    await waitFor(() => getScreenSurface().role === "primary", "primary surface");
   } finally {
     retire(channel);
   }

@@ -82,7 +82,7 @@ export default function CampaignList({
     sends === null ? null : sends.filter((row) => row.campaignId === campaignId);
 
   return (
-    <section ref={listRef} aria-label={t("Campaigns list")} className="crm-list crm-list-controls">
+    <section ref={listRef} aria-label={t("Campaigns list")} className="crm-list crm-list-controls crm-campaign-list">
       {!viewer.canvas && (
         <h3 className="text-cardtitle font-medium text-ink-100" data-outlet-heading>
           {t("Campaigns")}
@@ -166,18 +166,15 @@ export default function CampaignList({
                 <th scope="col">{t("Campaign")}</th>
                 <th scope="col">{t("Status")}</th>
                 <th scope="col">{t("Latest send")}</th>
-                <th scope="col">
-                  <span className="sr-only">{t("Open")}</span>
-                </th>
               </tr>
             </thead>
             <tbody>
               {shown.map((campaign) => (
                 <tr key={campaign.campaignId}>
                   <td className="text-ink-100">
-                    <span title={campaign.campaignId}>{campaignTitle(campaign)}</span>
+                    <button type="button" className="lnk crm-campaign-name" title={campaign.campaignId} onClick={() => onSelect(campaign.campaignId)}>{campaignTitle(campaign)}</button>
                     {campaign.name !== null && campaign.name !== campaign.subject && (
-                      <span className="text-micro text-ink-500"> · {campaign.subject}</span>
+                      <span className="crm-campaign-subject text-micro text-ink-500">{campaign.subject}</span>
                     )}
                   </td>
                   <td data-campaign-status-cell>
@@ -208,11 +205,6 @@ export default function CampaignList({
                         </span>
                       );
                     })()}
-                  </td>
-                  <td>
-                    <button type="button" className="lnk" onClick={() => onSelect(campaign.campaignId)}>
-                      {t("Open")}
-                    </button>
                   </td>
                 </tr>
               ))}
@@ -246,16 +238,16 @@ export default function CampaignList({
           return null;
         }
         return (
-          <div className="card px-4 py-4 mt-4" data-pending-drafts>
+          <section className="crm-pending-drafts" aria-label={t("Assistant drafts awaiting review")} data-pending-drafts>
             <h4 className="text-cardtitle font-medium text-ink-100">
               {t("Assistant drafts awaiting review")}
             </h4>
             <p className="text-secondary text-ink-400">
               {t("The assistant drafted these emails from your chat. Nothing is saved until you open one and Apply.")}
             </p>
-            <ul className="grid gap-2 mt-2">
+            <ul className="crm-pending-rows">
               {draftOnly.map((proposal) => (
-                <li key={proposal.proposalId} className="flex items-center gap-3">
+                <li key={proposal.proposalId}>
                   <span className="text-ink-100 flex-1">
                     {proposal.subject !== "" ? proposal.subject : <em>{t("Untitled draft")}</em>}
                     <span className="num text-micro text-ink-500"> · {proposal.campaignId}</span>
@@ -270,7 +262,7 @@ export default function CampaignList({
                 </li>
               ))}
             </ul>
-          </div>
+          </section>
         );
       })()}
     </section>

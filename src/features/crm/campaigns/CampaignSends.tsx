@@ -30,7 +30,7 @@ export default function CampaignSends({
   const [openId, setOpenId] = useState<string | null>(null);
   const sent = (sends ?? []).filter((row) => row.state !== "prepared");
   return (
-    <section aria-label={t("Campaign sends")} className="card px-4 py-4 grid gap-3">
+    <section aria-label={t("Campaign sends")} className="crm-send-history grid gap-3">
       <h4 className="text-cardtitle font-medium text-ink-100">{t("Sends")}</h4>
       {error !== null && sends === null ? (
         <p className="text-label text-fail" role="alert">
@@ -50,7 +50,7 @@ export default function CampaignSends({
             const total = row.counts.queued + row.counts.submitting + row.counts.accepted + row.counts.failed + row.counts.uncertain + row.counts.suppressed + row.counts.closed;
             const status = sendStatus(row);
             return (
-              <li key={row.sendId} className="card px-3 py-3">
+              <li key={row.sendId} className="crm-send-history-row">
                 <p className="text-label text-ink-200">
                   <span className="chip crm-send-chip" data-state={status.chip ?? undefined}>{t(status.label)}</span>{" "}
                   <span className="text-ink-400">

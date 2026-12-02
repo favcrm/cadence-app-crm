@@ -25,6 +25,7 @@ import { useListMemory } from "../listMemory";
 import { queryPatch,readQueryParams,type QueryParams } from "../../../domain/routeParams";
 import { useRouteParams,useRouteParamSync } from "../useRouteParams";
 import ListPager, { LIST_PAGE_SIZE } from "../ListPager";
+import "../crm-segments.css";
 
 /** Human-readable predicate: the same labels the rule form offers.
  *  Unknown stored values fall back to the raw tokens, never hide. */
@@ -60,12 +61,8 @@ export interface FunnelStep {
 /** Eligibility funnel built only from the host's membership-preview
  *  counts, plus the one plain-language reason that blocks most people. */
 export function eligibilityFunnel(p: AudiencePreview, translate: (value: string) => string = (value) => value): { steps: FunnelStep[]; reason: string | null } {
-  const valid = Math.max(p.finalCount, p.baseCount - p.excluded.invalid);
-  const consent = Math.max(p.finalCount, valid - p.excluded.noConsent - p.excluded.unsubscribed);
   const steps = [
     { label: translate("Match the rule"), count: p.baseCount },
-    { label: translate("Valid email"), count: valid },
-    { label: translate("Email consent"), count: consent },
     { label: translate("Can be emailed"), count: p.finalCount },
   ];
   const causes: { count: number; one: string; many: string }[] = [
@@ -313,7 +310,7 @@ function SegmentList({
 
 
   return (
-    <section ref={listRef} aria-label={t("Segments list")} className="crm-list crm-list-controls">
+    <section ref={listRef} aria-label={t("Segments list")} className="crm-list crm-list-controls crm-segments">
       {!viewer.canvas && (
         <h3 className="text-cardtitle font-medium text-ink-100" data-outlet-heading>
           {t("Segments")}
@@ -382,9 +379,6 @@ function SegmentList({
                 <th scope="col">{t("Rule")}</th>
                 <th scope="col">{t("Matches")}</th>
                 <th scope="col">{t("Can be emailed")}</th>
-                <th scope="col">
-                  <span className="sr-only">{t("Open")}</span>
-                </th>
               </tr>
             </thead>
             <tbody>
@@ -400,7 +394,7 @@ function SegmentList({
                   }}
                 >
                   <td className="text-ink-100">
-                    {segment.name}
+                    <button type="button" className="lnk crm-segment-name" onClick={() => onSelect(segment.id)}>{segment.name}</button>
                     <span className="num text-micro text-ink-500"> · {segment.id}</span>
                   </td>
                   <td className="text-ink-300">
@@ -418,7 +412,7 @@ function SegmentList({
                     )}
                   </td>
                   <td className="num text-ink-300">
-                    {counts[segment.id]?.baseCount ?? "—"}
+                    {counts[segment.id] ? formatNumber(counts[segment.id]!.baseCount) : "—"}
                     {counts[segment.id]?.baseCount === 0 && (
                       // A saved rule that matches nothing is a fact about the
                       // customers, not a broken count: say so where the zero is.
@@ -430,16 +424,11 @@ function SegmentList({
                   <td>
                     {counts[segment.id] ? (
                       <span className="chip" data-tone={counts[segment.id]!.finalCount === 0 ? "warn" : "ok"}>
-                        {counts[segment.id]!.finalCount}
+                        {formatNumber(counts[segment.id]!.finalCount)}
                       </span>
                     ) : (
                       "—"
                     )}
-                  </td>
-                  <td>
-                    <button type="button" className="lnk" onClick={() => onSelect(segment.id)}>
-                      {t("Open")}
-                    </button>
                   </td>
                 </tr>
               ))}
@@ -768,11 +757,14 @@ export function SegmentDrawer({
   const [editSegment, setEditSegment] = useState<SegmentDoc | null>(null);
   const segment = editing ? editSegment : queryState.data;
   const [editPending, setEditPending] = useState(false);
-  const [preview, setPreview] = useState<AudiencePreview | null>(null);
+  const [previewResult, setPreviewResult] = useState<{ segmentId: string; revision: number; value: AudiencePreview } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(true);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewToken, setPreviewToken] = useState(0);
   const [tab, setTab] = useState("overview");
+  const preview = segment && previewResult?.segmentId === segment.id && previewResult.revision === segment.revision
+    ? previewResult.value
+    : null;
   useEffect(() => { setEditing(false); setEditSegment(null); setActionError(null); setTab("overview"); }, [segmentId]);
 
   // Exact host preview counts for the saved rule: the same preview
@@ -785,7 +777,7 @@ export function SegmentDrawer({
     audienceClient
       .preview(scope, { mode: "segment", segmentId: segment.id })
       .then((value) => {
-        if (!controller.signal.aborted) setPreview(parsePreview(value));
+        if (!controller.signal.aborted) setPreviewResult({ segmentId: segment.id, revision: segment.revision, value: parsePreview(value) });
       })
       .catch((e: unknown) => {
         if (!controller.signal.aborted) setPreviewError(friendlyAudienceError(e));
@@ -848,7 +840,7 @@ export function SegmentDrawer({
                             <span className="crm-funnel-bar">
                               <span style={{ width: `${funnel.steps[0].count === 0 ? 0 : Math.round((step.count / funnel.steps[0].count) * 100)}%` }} />
                             </span>
-                            <span className="num">{step.count}</span>
+                            <span className="num">{formatNumber(step.count)}</span>
                           </li>
                         ))}
                       </ol>
@@ -857,15 +849,31 @@ export function SegmentDrawer({
                       )}
                     </>
                   )}
+                  {preview && !previewLoading && previewError === null && (
+                    <details className="crm-segment-exclusions">
+                      <summary className="text-label text-ink-300">{t("Details")}</summary>
+                      <dl className="crm-detail">
+                        <div><dt>{t("Saved exclusions")}</dt><dd className="num">{formatNumber(preview.exclusionCount)}</dd></div>
+                        <div><dt>{t("Invalid address")}</dt><dd className="num">{formatNumber(preview.excluded.invalid)}</dd></div>
+                        <div><dt>{t("No consent")}</dt><dd className="num">{formatNumber(preview.excluded.noConsent)}</dd></div>
+                        <div><dt>{t("Unsubscribed")}</dt><dd className="num">{formatNumber(preview.excluded.unsubscribed)}</dd></div>
+                        <div><dt>{t("Suppressed")}</dt><dd className="num">{formatNumber(preview.excluded.suppressed)}</dd></div>
+                      </dl>
+                    </details>
+                  )}
                 </section>
                 <section className="crm-sect" aria-label={t("Members preview")}>
                   <h4>{t("Members who can be emailed")}</h4>
-                  {members.length === 0 && !previewLoading && (
-                    <p className="text-secondary text-ink-400">{t("No one can be emailed from this segment yet.")}</p>
-                  )}
-                  {memberList(members.slice(0, 10))}
-                  {members.length > 0 && (
-                    <button type="button" className="lnk text-label" onClick={() => setTab("members")}>{t("View members")}</button>
+                  {preview && !previewLoading && previewError === null && (
+                    <>
+                      {preview.finalCount === 0 && (
+                        <p className="text-secondary text-ink-400">{t("No one can be emailed from this segment yet.")}</p>
+                      )}
+                      {memberList(members.slice(0, 10))}
+                      {members.length > 0 && (
+                        <button type="button" className="lnk text-label" onClick={() => setTab("members")}>{t("View members")}</button>
+                      )}
+                    </>
                   )}
                 </section>
               </>
@@ -875,14 +883,25 @@ export function SegmentDrawer({
             id: "members",
             label: t("Members"),
             panel: (
-              <section className="crm-sect" aria-label={t("All members")}>
-                <p className="text-label text-ink-400">
-                  {t("Showing")}{" "}
-                  {formatNumber(members.length)} {t("of")}{" "}
-                  {formatNumber(preview?.finalCount ?? 0)}{" "}
-                  {t((preview?.finalCount ?? 0) === 1 ? "customer who can be emailed." : "customers who can be emailed.")}
-                </p>
-                {memberList(members)}
+              <section className="crm-sect" aria-label={t("Members preview")}>
+                {previewLoading && <p className="text-secondary text-ink-400" role="status">{t("Reading host audience counts…")}</p>}
+                {previewError !== null && (
+                  <p className="card px-4 py-3 text-label text-fail border-fail/40" role="alert">
+                    {previewError}{" "}
+                    <button type="button" className="lnk" onClick={() => setPreviewToken((n) => n + 1)}>{t("Retry")}</button>
+                  </p>
+                )}
+                {preview && !previewLoading && previewError === null && (
+                  <>
+                    <p className="text-label text-ink-400">
+                      {t("Showing")}{" "}
+                      {formatNumber(members.length)} {t("of")}{" "}
+                      {formatNumber(preview.finalCount)}{" "}
+                      {t(preview.finalCount === 1 ? "customer who can be emailed." : "customers who can be emailed.")}
+                    </p>
+                    {memberList(members)}
+                  </>
+                )}
               </section>
             ),
           },
@@ -941,11 +960,11 @@ export function SegmentDrawer({
           : undefined
       }
       pills={
-        ready && preview ? (
+        ready && preview && !previewLoading && previewError === null ? (
           <>
-            <span className="chip">{preview.baseCount} {t("match")}</span>
+            <span className="chip">{formatNumber(preview.baseCount)} {t(preview.baseCount === 1 ? "match" : "matches")}</span>
             <span className="chip" data-tone={preview.finalCount === 0 ? "warn" : "ok"}>
-              {preview.finalCount} {t("can be emailed")}
+              {formatNumber(preview.finalCount)} {t("can be emailed")}
             </span>
           </>
         ) : undefined

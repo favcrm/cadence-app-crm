@@ -1,0 +1,16 @@
+.crm .crm-segment-name {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.crm .crm-segment-exclusions {
+  margin-top: 0.75rem;
+}
+
+.crm .crm-segment-exclusions summary {
+  cursor: pointer;
+}
+
+.crm .crm-segment-exclusions .crm-detail {
+  margin-top: 0.5rem;
+}

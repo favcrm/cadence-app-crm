@@ -14,13 +14,15 @@ let refuse = {};
 const calls = [];
 const scopeListeners = new Set();
 const scope = { installId: "i1", digest: "d1" };
+const primarySurface = { role: "primary", modal: false, readOnly: false };
+const canvasSurface = { role: "canvas", modal: false, readOnly: true };
 mock.module("../../src/bridge/scope.ts", () => ({
   useScope: () => {
     const [, force] = globalThis.React.useReducer((n) => n + 1, 0);
     globalThis.React.useEffect(() => { scopeListeners.add(force); return () => scopeListeners.delete(force); }, []);
     return { scope, digest: "d1", presentationLocale: locale, observations: [], actions: ["records.list", "segments.list", "content.list"], route: { section, view: "list", record_id: null, segment_id: null, params: {} } };
   },
-  useCanvasReadOnly: () => canvas,
+  useScreenSurface: () => canvas ? canvasSurface : primarySurface,
   scopeError: () => null,
   assertCurrentScope: () => undefined,
   requireOperation: () => undefined,
@@ -55,10 +57,10 @@ beforeAll(async () => {
     React.useEffect(() => { serviceCall(scope, verb, {}).then(() => set(`${label} loaded`), () => set(`${label} failed`)); }, []);
     return React.createElement("p", { "data-section": label }, state);
   };
-  mock.module("../../src/features/crm/customers/Customers.tsx", () => ({ default: stub("customers", "records.list") }));
-  mock.module("../../src/features/crm/deals/Deals.tsx", () => ({ default: stub("deals", "records.list") }));
-  mock.module("../../src/features/crm/tasks/Tasks.tsx", () => ({ default: stub("tasks", "records.list") }));
-  mock.module("../../src/features/crm/segments/Segments.tsx", () => ({ default: stub("segments", "segments.list") }));
+  mock.module("../../src/features/crm/customers/Customers.tsx", () => ({ default: stub("customers", "records.list"), CustomerDrawerScreen: () => null }));
+  mock.module("../../src/features/crm/deals/Deals.tsx", () => ({ default: stub("deals", "records.list"), DealDrawerScreen: () => null }));
+  mock.module("../../src/features/crm/tasks/Tasks.tsx", () => ({ default: stub("tasks", "records.list"), TaskDrawerScreen: () => null }));
+  mock.module("../../src/features/crm/segments/Segments.tsx", () => ({ default: stub("segments", "segments.list"), SegmentDrawer: () => null }));
   mock.module("../../src/features/crm/campaigns/CrmCampaigns.tsx", () => ({ default: stub("campaigns", "content.list") }));
   gate = await import("../../src/bridge/ownerGate.ts");
   ({ default: CrmScreen } = await import("../../src/features/crm/CrmScreen.tsx"));

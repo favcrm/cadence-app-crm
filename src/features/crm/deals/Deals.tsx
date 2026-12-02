@@ -3,6 +3,7 @@ import { ApiError, Button, DataTable, EmptyState, ErrorNotice, Field, Loading, N
 import { useEffect, useState } from "react";
 import FrameDrawer from "../FrameDrawer";
 import { onScopeRetired } from "../../../bridge/scope";
+import { patchRoute } from "../../../bridge/route";
 import { queryPatch, readQueryParams, type QueryParams } from "../../../domain/routeParams";
 import { useRouteParams, useRouteParamSync } from "../useRouteParams";
 import { QueryRefresh, useCrmQuery } from "../resources";
@@ -16,6 +17,7 @@ import {
 } from "../hostActions";
 import { hostErrorText, isApprovalRequired } from "../hostErrors";
 import type { Viewer } from "../viewer";
+import "./pipeline.css";
 
 const STAGE_LABEL: Record<DealStage, string> = {
   lead: "Lead",
@@ -40,6 +42,7 @@ export default function Deals({
   recordId,
   onView,
   onSelect,
+  drawerRefresh,
 }: {
   scope: HostScope;
   viewer: Viewer;
@@ -47,6 +50,7 @@ export default function Deals({
   recordId: string | null;
   onView: (view: "list" | "new") => void;
   onSelect: (recordId: string | null) => void;
+  drawerRefresh?: number;
 }) {
   const { t, formatNumber } = useLocale();
   const routeParams = useRouteParams();
@@ -82,7 +86,7 @@ export default function Deals({
     },
   );
   const [deals, setDeals] = useState<DealRecord[]>([]);
-  const [stageTotals, setStageTotals] = useState<DealStageAggregate[]>([]);
+  const [stageTotals, setStageTotals] = useState<DealStageAggregate[] | null>(null);
   const [customerNames, setCustomerNames] = useState<Record<string, string>>({});
   const [dealsError, setDealsError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -93,13 +97,14 @@ export default function Deals({
     if (viewer.operator !== true) return;
     let active = true;
     setDealsError(null);
+    setStageTotals(null);
     void Promise.all([
       hostActions.listDeals(scope, {
         query: committed || undefined,
         stage: stageFilter || undefined,
         limit: 100,
       }),
-      hostActions.aggregateDealsByStage(scope, committed || undefined).catch(() => []),
+      hostActions.aggregateDealsByStage(scope, committed || undefined).catch(() => null),
       hostActions.list(scope, { limit: 100 }).catch(() => null),
     ])
       .then(([listRes, aggs, custRes]) => {
@@ -128,7 +133,7 @@ export default function Deals({
     return () => {
       active = false;
     };
-  }, [scope, viewer.operator, committed, stageFilter, reloadNonce, t]);
+  }, [scope, viewer.operator, committed, stageFilter, reloadNonce, drawerRefresh, t]);
 
   const selectedDeal = recordId !== null ? deals.find((d) => d.id === recordId) ?? null : null;
 
@@ -138,27 +143,6 @@ export default function Deals({
         <h3 tabIndex={-1} className="text-cardtitle font-medium text-ink-100" data-outlet-heading>
           {t("Pipeline")}
         </h3>
-      )}
-      {stageTotals.length > 0 && (
-        <div className="crm-chips" aria-label={t("Pipeline stages")}>
-          <button
-            type="button"
-            className={`chip ${stageFilter === "" ? "crm-chip-on" : ""}`}
-            onClick={() => setStageFilter("")}
-          >
-            {t("All stages")}
-          </button>
-          {stageTotals.map((agg) => (
-            <button
-              key={agg.stage}
-              type="button"
-              className={`chip ${stageFilter === agg.stage ? "crm-chip-on" : ""}`}
-              onClick={() => setStageFilter(stageFilter === agg.stage ? "" : agg.stage)}
-            >
-              {t(STAGE_LABEL[agg.stage])}: {formatNumber(agg.count)} ({formatAmount(agg.amountCents, "HKD")})
-            </button>
-          ))}
-        </div>
       )}
       <div className="crm-toolbar crm-list-toolbar">
         <div className="crm-search">
@@ -173,17 +157,6 @@ export default function Deals({
             placeholder={t("Search deals…")}
           />
         </div>
-        <div className="crm-filters">
-          <Select
-            value={stageFilter}
-            onChange={(val) => setStageFilter(val as DealStage | "")}
-            options={[
-              { value: "", label: t("All stages") },
-              ...DEAL_STAGES.map((stage) => ({ value: stage, label: t(STAGE_LABEL[stage]) })),
-            ]}
-            aria-label={t("Filter deals by stage")}
-          />
-        </div>
         {canWrite && (
           <div className="crm-list-actions">
             <Button variant="primary" className="crm-list-create" onClick={() => onView("new")}>
@@ -191,6 +164,32 @@ export default function Deals({
             </Button>
           </div>
         )}
+      </div>
+      <div className="crm-pipeline-stages" role="group" aria-label={t("Filter deals by stage")}>
+        <button
+          type="button"
+          className="crm-pipeline-stage"
+          aria-pressed={stageFilter === ""}
+          onClick={() => setStageFilter("")}
+        >
+          <span>{t("All stages")}</span>
+          {viewer.operator && stageTotals && <small>{formatNumber(stageTotals.reduce((sum, agg) => sum + agg.count, 0))}</small>}
+        </button>
+        {DEAL_STAGES.map((stage) => {
+          const aggregate = viewer.operator ? stageTotals?.find((item) => item.stage === stage) : undefined;
+          return (
+            <button
+              key={stage}
+              type="button"
+              className="crm-pipeline-stage"
+              aria-pressed={stageFilter === stage}
+              onClick={() => setStageFilter(stage)}
+            >
+              <span>{t(STAGE_LABEL[stage])}{aggregate && <small>{formatNumber(aggregate.count)}</small>}</span>
+              {aggregate && <small>{formatAmount(aggregate.amountCents, "HKD")}</small>}
+            </button>
+          );
+        })}
       </div>
 
       {viewer.operator === false && <Notice>{t("You do not have access to customer records.")}</Notice>}
@@ -204,12 +203,11 @@ export default function Deals({
         <ErrorNotice onRetry={() => setReloadNonce((n) => n + 1)}>{dealsError}</ErrorNotice>
       )}
       {viewer.operator && !dealsError && deals.length === 0 && !listState.loading && (
-        <EmptyState name="deals" title={t("No deals yet")}>
-          <p>{t("Track revenue opportunities linked to customers across lead, qualified, proposal, won, and lost stages.")}</p>
-          {canWrite && (
-            <Button variant="primary" onClick={() => onView("new")}>
-              {t("New deal")}
-            </Button>
+        <EmptyState name="deals" title={t(committed || stageFilter ? "No deals match these filters" : "No deals yet")}>
+          {committed || stageFilter ? (
+            <Button size="sm" onClick={() => { setQuery(""); setCommitted(""); setStageFilter(""); }}>{t("Clear filters")}</Button>
+          ) : (
+            <p>{t("Track revenue opportunities linked to customers across lead, qualified, proposal, won, and lost stages.")}</p>
           )}
         </EmptyState>
       )}
@@ -283,6 +281,65 @@ export default function Deals({
       )}
     </section>
   );
+}
+
+export function DealDrawerScreen({ scope, viewer, recordId, onClose }: {
+  scope: HostScope;
+  viewer: Viewer;
+  recordId: string | null;
+  onClose: () => void;
+}) {
+  const { t } = useLocale();
+  const [retry, setRetry] = useState(0);
+  const [loaded, setLoaded] = useState<{
+    scope: HostScope;
+    recordId: string | null;
+    deal?: DealRecord;
+    customerNames: Record<string, string>;
+    error?: string;
+  } | null>(null);
+  const canWrite = viewer.operator === true && !viewer.canvas && (viewer.canCreate ?? !viewer.readOnly);
+
+  useEffect(() => {
+    if (viewer.operator !== true || (recordId === null && !canWrite)) return;
+    let active = true;
+    setLoaded(null);
+    const load = async () => {
+      if (recordId !== null) {
+        const deal = await hostActions.showDeal(scope, recordId);
+        return { deal, customerNames: {} };
+      }
+      const customers = await hostActions.list(scope, { limit: 100 });
+      const customerNames: Record<string, string> = {};
+      for (const rec of customers.records) {
+        const profile = rec.profile as { display_name?: unknown } | null;
+        if (typeof profile?.display_name === "string" && profile.display_name.trim()) {
+          customerNames[rec.id] = profile.display_name;
+        }
+      }
+      return { customerNames };
+    };
+    void load().then((result) => {
+      if (active) setLoaded({ scope, recordId, ...result });
+    }).catch((err: unknown) => {
+      if (active) setLoaded({ scope, recordId, customerNames: {}, error: hostErrorText(err, t("Could not load deal.")) });
+    });
+    return () => { active = false; };
+  }, [scope, recordId, viewer.operator, canWrite, retry, t]);
+
+  if (viewer.access === "unavailable") {
+    return <ErrorNotice onRetry={viewer.onRetryAccess}>{t("Could not verify access to customer records.")}</ErrorNotice>;
+  }
+  if (viewer.operator === false || (recordId === null && !canWrite && viewer.operator === true)) {
+    return <Notice>{t("You do not have access to this action.")}</Notice>;
+  }
+  if (viewer.operator !== true || !loaded || loaded.scope !== scope || loaded.recordId !== recordId) {
+    return <Loading>{t("Loading deal…")}</Loading>;
+  }
+  if (loaded.error) {
+    return <ErrorNotice onRetry={() => setRetry((n) => n + 1)}>{loaded.error}</ErrorNotice>;
+  }
+  return <DealFormDrawer scope={scope} customerNames={loaded.customerNames} existing={loaded.deal} readOnly={!canWrite} onClose={onClose} onSaved={onClose} />;
 }
 
 function DealFormDrawer({
@@ -371,6 +428,14 @@ function DealFormDrawer({
   const panel = (
     <div className="crm-list">
       {formError && <ErrorNotice>{formError}</ErrorNotice>}
+      {existing && (
+        <button type="button" className="lnk" onClick={() => {
+          void patchRoute({ section: "customers", view: "list", record_id: existing.customerId, segment_id: null, params: {} })
+            .catch((err: unknown) => setFormError(hostErrorText(err, t("Could not open customer."))));
+        }}>
+          {t("Open linked customer")}
+        </button>
+      )}
       {!existing && (
         <Field id="crm-deal-customer" label={t("Customer")}>
           {(c) =>

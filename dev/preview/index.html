@@ -15,6 +15,8 @@
       <div class="sidebar-app"><span aria-hidden="true">C</span><strong>CRM</strong><span class="local-dot" aria-label="Local fixture data"></span></div>
       <nav class="sidebar-sections" aria-label="CRM sections">
         <button type="button" data-section="customers">Customers</button>
+        <button type="button" data-section="deals">Pipeline</button>
+        <button type="button" data-section="tasks">Tasks</button>
         <button type="button" data-section="segments">Segments</button>
         <button type="button" data-section="campaigns">Campaigns</button>
       </nav>
@@ -42,6 +44,9 @@
       </div>
     </div>
   </div>
+  <dialog id="preview-drawer" aria-label="CRM details">
+    <header><span>CRM</span><button id="preview-drawer-close" class="chrome-button" type="button">Close drawer</button></header>
+  </dialog>
   <script type="module" src="./host.ts"></script>
 </body>
 </html>
