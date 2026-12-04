@@ -338,11 +338,28 @@ main.crm[data-crm-drawer] > :not(.crm-drawer-content) { margin: 1rem; }
   min-width: 0;
 }
 .customer-header {
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.customer-heading { flex: 1 1 15rem; }
+.customer-heading {
+  flex: 1 1 15rem;
+  align-items: flex-start;
+}
 .customer-heading > div { min-width: 0; }
+.customer-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+}
+.customer-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
 .customer-name {
   margin: 0;
   font-size: 1.25rem;
@@ -353,17 +370,41 @@ main.crm[data-crm-drawer] > :not(.crm-drawer-content) { margin: 1rem; }
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.25rem 0.75rem;
+  gap: 0.25rem 0.45rem;
   overflow-wrap: anywhere;
 }
+.customer-contact { margin-top: 0.15rem; }
+.customer-contact-sep { color: var(--color-ink-500); }
 .customer-email { gap: 0 0.25rem; }
+.customer-copy-email {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--color-ink-400);
+  cursor: pointer;
+}
+.customer-copy-email:hover {
+  background: var(--color-ink-800);
+  color: var(--color-ink-100);
+}
+.customer-copy-email:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.customer-copy-status { margin-inline-start: 0.15rem; }
 .customer-avatar {
   display: grid;
   place-items: center;
   flex: 0 0 2.5rem;
   height: 2.5rem;
+  border: 1px solid var(--color-ink-700);
   border-radius: 0.5rem;
-  background: var(--color-ink-800);
+  background: var(--color-ink-875);
   color: var(--color-ink-200);
   font-size: var(--text-label);
   font-weight: 600;
@@ -379,6 +420,15 @@ main.crm[data-crm-drawer] > :not(.crm-drawer-content) { margin: 1rem; }
   border-radius: 0.5rem;
   background: var(--color-ink-875);
   color: var(--color-ink-100);
+}
+.customer-action-menu:popover-open {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 10rem;
+}
+.customer-action-menu .btn {
+  justify-content: flex-start;
+  width: 100%;
 }
 .customer-consent {
   margin: 0.25rem 0 0;
