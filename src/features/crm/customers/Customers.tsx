@@ -1,5 +1,5 @@
 import { useLocale } from "../locale";
-import { ApiError,Button,DataTable,Detail,EmptyState,ErrorNotice,Field,Loading,Notice,Resource,Select,useQuery } from "@cadence/screen-ui";
+import { ApiError,Button,DataTable,Detail,EmptyState,ErrorNotice,Field,IconCheck,Loading,Notice,Resource,Select,useQuery } from "@cadence/screen-ui";
 import { useEffect,useId,useRef,useState } from "react";
 import FrameDrawer from "../FrameDrawer";
 import ImportCsvDrawer from "./ImportCsvDrawer";
@@ -1222,6 +1222,7 @@ function CustomerWorkspace({
     setNextDealCursor(null);
     setDealsLoading(false);
     setTasks([]);
+    setCopyMessage("");
   }, [recordId, scope]);
   useEffect(() => {
     if (viewer.operator === true && data !== null) {
@@ -1517,48 +1518,76 @@ function CustomerWorkspace({
         <div className="customer-heading">
           {ready && initials && <span className="customer-avatar" aria-hidden="true">{initials}</span>}
           <div>
-            <h3 ref={headingRef} tabIndex={-1} data-outlet-heading className="customer-name font-medium text-ink-100">
-              {ready && view ? view.displayName : t("Customer details")}
-            </h3>
+            <div className="customer-name-row">
+              <h3 ref={headingRef} tabIndex={-1} data-outlet-heading className="customer-name font-medium text-ink-100">
+                {ready && view ? view.displayName : t("Customer details")}
+              </h3>
+              {ready && view && view.tags.length > 0 && (
+                <div className="customer-tags" aria-label={t("Tags")}>
+                  {view.tags.map((tag) => (
+                    <span key={tag} className="chip">{tag}</span>
+                  ))}
+                </div>
+              )}
+            </div>
             {ready && view && (view.email || view.phone) && (
               <div className="customer-contact text-label text-ink-400">
                 {view.email && (
                   <span className="customer-email">
                     <span>{view.email}</span>
-                    <Button size="sm" variant="ghost" onClick={() => {
-                      setCopyMessage("");
-                      if (!navigator.clipboard?.writeText) {
-                        setCopyMessage(t("Could not copy email."));
-                        return;
-                      }
-                      void navigator.clipboard.writeText(view.email ?? "").then(
-                        () => setCopyMessage(t("Email copied.")),
-                        () => setCopyMessage(t("Could not copy email.")),
-                      );
-                    }}>{t("Copy email")}</Button>
+                    <button
+                      type="button"
+                      className="customer-copy-email"
+                      aria-label={t("Copy email")}
+                      title={t("Copy email")}
+                      onClick={() => {
+                        setCopyMessage("");
+                        if (!navigator.clipboard?.writeText) {
+                          setCopyMessage(t("Could not copy email."));
+                          return;
+                        }
+                        void navigator.clipboard.writeText(view.email ?? "").then(
+                          () => setCopyMessage(t("Email copied.")),
+                          () => setCopyMessage(t("Could not copy email.")),
+                        );
+                      }}
+                    >
+                      {copyMessage === t("Email copied.") ? (
+                        <IconCheck size={13} aria-hidden="true" />
+                      ) : (
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="11" height="12" rx="2" />
+                          <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+                        </svg>
+                      )}
+                    </button>
+                    <span role="status" className="customer-copy-status text-micro text-ink-400">{copyMessage}</span>
                   </span>
                 )}
+                {view.email && view.phone && <span className="customer-contact-sep" aria-hidden="true">·</span>}
                 {view.phone && <span className="num">{view.phone}</span>}
               </div>
             )}
-            <span role="status" className="text-micro text-ink-400">{copyMessage}</span>
           </div>
         </div>
         {ready && canWrite && (
           <div className="customer-actions">
             <Button size="sm" variant="primary" onClick={() => openEditor({ mode: "edit" })}>{t("Edit")}</Button>
-            {viewer.canMerge && (
-              <>
-                <button ref={moreActionsButton} type="button" className="btn btn-sm" aria-label={t("More actions")} title={t("More actions")} popoverTarget={moreActionsId}>⋯</button>
-                <div id={moreActionsId} popover="auto" className="customer-action-menu">
-                  <Button size="sm" variant="ghost" onClick={(event) => {
-                    event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-                    moreActionsButton.current?.focus({ preventScroll: true });
-                    openEditor({ mode: "merge" });
-                  }}>{t("Merge duplicate")}</Button>
-                </div>
-              </>
-            )}
+            <button ref={moreActionsButton} type="button" className="btn btn-sm" aria-label={t("More actions")} title={t("More actions")} popoverTarget={moreActionsId}>⋯</button>
+            <div id={moreActionsId} popover="auto" className="customer-action-menu">
+              <Button size="sm" variant="ghost" onClick={(event) => {
+                event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                moreActionsButton.current?.focus({ preventScroll: true });
+                openEditor({ mode: "consent" });
+              }}>{t("Record consent")}</Button>
+              {viewer.canMerge && (
+                <Button size="sm" variant="ghost" onClick={(event) => {
+                  event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                  moreActionsButton.current?.focus({ preventScroll: true });
+                  openEditor({ mode: "merge" });
+                }}>{t("Merge duplicate")}</Button>
+              )}
+            </div>
           </div>
         )}
       </header>
