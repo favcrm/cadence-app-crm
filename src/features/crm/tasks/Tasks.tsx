@@ -1,13 +1,16 @@
 import { useLocale } from "../locale";
 import { ApiError, Button, DataTable, EmptyState, ErrorNotice, Field, Loading, Notice, Select } from "@cadence/screen-ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import CustomerPickerField from "../CustomerPickerField";
 import FrameDrawer from "../FrameDrawer";
+import { patchRoute } from "../../../bridge/route";
 import { onScopeRetired } from "../../../bridge/scope";
 import { serviceCall } from "../../../bridge/services";
 import { queryPatch, readQueryParams, type QueryParams } from "../../../domain/routeParams";
 import { useRouteParams, useRouteParamSync } from "../useRouteParams";
-import { QueryRefresh, useCrmQuery } from "../resources";
+import { QueryRefresh } from "../resources";
 import {
+  TASK_PRIORITIES,
   TASK_STATUSES,
   hostActions,
   assertRecordId,
@@ -26,10 +29,31 @@ const STATUS_LABEL: Record<TaskStatus, string> = {
   cancelled: "Cancelled",
 };
 
+const PRIORITY_LABEL: Record<string, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+};
+
+type DueFilter = "all" | "overdue" | "today" | "upcoming";
+
+function todayDateKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
 function isOverdue(task: TaskRecord): boolean {
   if (task.status !== "open" || !task.dueAt) return false;
-  const today = new Date().toISOString().slice(0, 10);
-  return task.dueAt.slice(0, 10) < today;
+  return task.dueAt.slice(0, 10) < todayDateKey();
+}
+
+function matchesDueFilter(task: TaskRecord, filter: DueFilter): boolean {
+  if (filter === "all") return true;
+  if (!task.dueAt) return false;
+  const due = task.dueAt.slice(0, 10);
+  const today = todayDateKey();
+  if (filter === "overdue") return task.status === "open" && due < today;
+  if (filter === "today") return due === today;
+  return due > today;
 }
 
 export default function Tasks({
@@ -55,6 +79,7 @@ export default function Tasks({
   const [query, setQuery] = useState(initialParams.q);
   const [committed, setCommitted] = useState(initialParams.q);
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "">("open");
+  const [dueFilter, setDueFilter] = useState<DueFilter>("all");
 
   useRouteParamSync<QueryParams>({ q: committed }, readQueryParams, queryPatch, (next) => {
     setQuery(next.q);
@@ -73,27 +98,25 @@ export default function Tasks({
     };
   }, [query, committed]);
 
-  const listState = useCrmQuery(
-    scope,
-    "records.list",
-    { table: "tasks", query: committed || undefined, status: statusFilter || undefined, limit: 100 },
-    (raw) => {
-      const page = raw as { records?: unknown[] };
-      return Array.isArray(page?.records) ? { records: page.records } : { records: [] };
-    },
-  );
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [customerNames, setCustomerNames] = useState<Record<string, string>>({});
   const [tasksError, setTasksError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const requestRef = useRef(0);
 
   const canWrite = viewer.operator === true && !viewer.canvas && (viewer.canCreate ?? !viewer.readOnly);
 
   useEffect(() => {
     if (viewer.operator !== true) return;
     let active = true;
+    const reqId = ++requestRef.current;
+    setLoading(true);
     setTasksError(null);
+    setNextCursor(null);
     void Promise.all([
       hostActions.listTasks(scope, {
         query: committed || undefined,
@@ -103,8 +126,9 @@ export default function Tasks({
       hostActions.list(scope, { limit: 100 }).catch(() => null),
     ])
       .then(([res, custRes]) => {
-        if (!active) return;
+        if (!active || reqId !== requestRef.current) return;
         setTasks(res.tasks);
+        setNextCursor(res.nextCursor);
         if (custRes) {
           const map: Record<string, string> = {};
           for (const rec of custRes.records) {
@@ -117,17 +141,43 @@ export default function Tasks({
         }
       })
       .catch((err: unknown) => {
-        if (!active) return;
+        if (!active || reqId !== requestRef.current) return;
         if (err instanceof ApiError && err.status === 404) {
           setTasks([]);
+          setNextCursor(null);
           return;
         }
         setTasksError(hostErrorText(err, t("Could not load tasks.")));
+      })
+      .finally(() => {
+        if (active && reqId === requestRef.current) setLoading(false);
       });
     return () => {
       active = false;
     };
   }, [scope, viewer.operator, committed, statusFilter, reloadNonce, drawerRefresh, t]);
+
+  const loadMoreTasks = async () => {
+    if (!nextCursor || loadingMore) return;
+    const reqId = requestRef.current;
+    setLoadingMore(true);
+    setTasksError(null);
+    try {
+      const page = await hostActions.listTasks(scope, {
+        query: committed || undefined,
+        status: statusFilter || undefined,
+        limit: 100,
+        cursor: nextCursor,
+      });
+      if (reqId !== requestRef.current) return;
+      setTasks((current) => [...new Map([...current, ...page.tasks].map((item) => [item.id, item])).values()]);
+      setNextCursor(page.nextCursor);
+    } catch (err: unknown) {
+      if (reqId === requestRef.current) setTasksError(hostErrorText(err, t("Could not load tasks.")));
+    } finally {
+      if (reqId === requestRef.current) setLoadingMore(false);
+    }
+  };
 
   const markDone = async (task: TaskRecord) => {
     if (!canWrite || busyId !== null) return;
@@ -144,6 +194,15 @@ export default function Tasks({
   };
 
   const selectedTask = recordId !== null ? tasks.find((item) => item.id === recordId) ?? null : null;
+  const visibleTasks = [...tasks]
+    .filter((task) => matchesDueFilter(task, dueFilter))
+    .sort((a, b) => {
+      if (a.status === "open" && b.status !== "open") return -1;
+      if (a.status !== "open" && b.status === "open") return 1;
+      const aDue = a.dueAt ? a.dueAt.slice(0, 10) : "9999-12-31";
+      const bDue = b.dueAt ? b.dueAt.slice(0, 10) : "9999-12-31";
+      return aDue.localeCompare(bDue);
+    });
 
   return (
     <section aria-label={t("Tasks list")} className="crm-list crm-list-controls">
@@ -184,31 +243,55 @@ export default function Tasks({
           </div>
         )}
       </div>
+      <div className="crm-chips" role="group" aria-label={t("Filter tasks by due date")}>
+        {([
+          { id: "all", label: "All due dates" },
+          { id: "overdue", label: "Overdue" },
+          { id: "today", label: "Today" },
+          { id: "upcoming", label: "Upcoming" },
+        ] as const).map((item) => (
+          <Button
+            key={item.id}
+            size="sm"
+            variant={dueFilter === item.id ? "primary" : "ghost"}
+            aria-pressed={dueFilter === item.id}
+            onClick={() => setDueFilter(item.id)}
+          >
+            {t(item.label)}
+          </Button>
+        ))}
+      </div>
 
       {viewer.operator === false && <Notice>{t("You do not have access to customer records.")}</Notice>}
       {viewer.operator && !viewer.canvas && !canWrite && (
         <Notice state="read-only">{t("Read-only view. Record creation and edits are unavailable.")}</Notice>
       )}
-      {viewer.operator && listState.loading && tasks.length === 0 && !tasksError && (
+      {viewer.operator && loading && tasks.length === 0 && !tasksError && (
         <Loading>{t("Loading tasks…")}</Loading>
       )}
       {viewer.operator && tasksError && (
         <ErrorNotice onRetry={() => setReloadNonce((n) => n + 1)}>{tasksError}</ErrorNotice>
       )}
-      {viewer.operator && !tasksError && tasks.length === 0 && !listState.loading && (
-        <EmptyState name="tasks" title={t("No tasks found")}>
-          <p>{t("Keep customer follow-ups, callbacks, and closing steps organized here.")}</p>
+      {viewer.operator && !tasksError && visibleTasks.length === 0 && !loading && (
+        <EmptyState name="tasks" title={t(dueFilter !== "all" || committed ? "No tasks match these filters" : "No tasks found")}>
+          {dueFilter !== "all" || committed ? (
+            <Button size="sm" onClick={() => { setQuery(""); setCommitted(""); setDueFilter("all"); }}>
+              {t("Clear filters")}
+            </Button>
+          ) : (
+            <p>{t("Keep customer follow-ups, callbacks, and closing steps organized here.")}</p>
+          )}
         </EmptyState>
       )}
-      {viewer.operator && tasks.length > 0 && (
+      {viewer.operator && visibleTasks.length > 0 && (
         <>
-          <span role="status"><QueryRefresh updating={listState.updating} /></span>
+          <span role="status"><QueryRefresh updating={(loading && tasks.length > 0) || loadingMore} /></span>
           <DataTable<TaskRecord>
             label={t("Tasks")}
             wrapClassName="crm-table-wrap"
             tableClassName="crm-table"
             rowKey={(task) => task.id}
-            rows={tasks}
+            rows={visibleTasks}
             columns={[
               {
                 key: "title",
@@ -222,7 +305,21 @@ export default function Tasks({
               {
                 key: "customer",
                 header: t("Customer"),
-                cell: (task) => (task.customerId ? customerNames[task.customerId] ?? task.customerId : "—"),
+                cell: (task) =>
+                  task.customerId ? (
+                    <button
+                      type="button"
+                      className="lnk"
+                      onClick={() => {
+                        void patchRoute({ section: "customers", view: "list", record_id: task.customerId!, segment_id: null })
+                          .catch((err: unknown) => setTasksError(hostErrorText(err, t("Could not open customer."))));
+                      }}
+                    >
+                      {customerNames[task.customerId] ?? task.customerId}
+                    </button>
+                  ) : (
+                    "—"
+                  ),
               },
               {
                 key: "status",
@@ -235,6 +332,16 @@ export default function Tasks({
                     {isOverdue(task) && <span className="chip" data-tone="warn">{t("Overdue")}</span>}
                   </div>
                 ),
+              },
+              {
+                key: "priority",
+                header: t("Priority"),
+                cell: (task) => (task.priority ? <span className="chip">{t(PRIORITY_LABEL[task.priority] ?? task.priority)}</span> : "—"),
+              },
+              {
+                key: "assignee",
+                header: t("Assignee"),
+                cell: (task) => task.assignee ?? "—",
               },
               {
                 key: "due",
@@ -263,6 +370,13 @@ export default function Tasks({
                 : []),
             ]}
           />
+          {nextCursor && (
+            <div className="crm-pager">
+              <Button size="sm" loading={loadingMore} disabled={loadingMore} onClick={() => void loadMoreTasks()}>
+                {t("Load more tasks")}
+              </Button>
+            </div>
+          )}
         </>
       )}
 
@@ -374,6 +488,7 @@ function TaskFormDrawer({
   const [customerId, setCustomerId] = useState(existing?.customerId ?? "");
   const [title, setTitle] = useState(existing?.title ?? "");
   const [status, setStatus] = useState<TaskStatus>(existing?.status ?? "open");
+  const [priority, setPriority] = useState(existing?.priority ?? "");
   const [dueAt, setDueAt] = useState(existing?.dueAt ? existing.dueAt.slice(0, 10) : "");
   const [assignee, setAssignee] = useState(existing?.assignee ?? "");
   const [notes, setNotes] = useState(existing?.notes ?? "");
@@ -394,6 +509,7 @@ function TaskFormDrawer({
         await hostActions.updateTask(scope, existing.id, existing.revision, {
           title: trimmedTitle,
           status,
+          priority: priority.trim() || null,
           dueAt: dueAt.trim() || null,
           assignee: assignee.trim() || null,
           notes: notes.trim() || null,
@@ -403,6 +519,7 @@ function TaskFormDrawer({
           customerId: customerId.trim() || null,
           title: trimmedTitle,
           status,
+          priority: priority.trim() || null,
           dueAt: dueAt.trim() || null,
           assignee: assignee.trim() || null,
           notes: notes.trim() || null,
@@ -420,29 +537,30 @@ function TaskFormDrawer({
     }
   };
 
-  const customerOptions = [
-    { value: "", label: t("No linked customer") },
-    ...Object.entries(customerNames).map(([id, name]) => ({
-      value: id,
-      label: `${name} (${id})`,
-    })),
-  ];
-
   const panel = (
     <div className="crm-list">
       {formError && <ErrorNotice>{formError}</ErrorNotice>}
+      {existing?.customerId && (
+        <button
+          type="button"
+          className="lnk"
+          onClick={() => {
+            void patchRoute({ section: "customers", view: "list", record_id: existing.customerId!, segment_id: null })
+              .catch((err: unknown) => setFormError(hostErrorText(err, t("Could not open customer."))));
+          }}
+        >
+          {t("Open linked customer")}
+        </button>
+      )}
       {!existing && (
-        <Field id="crm-task-customer" label={t("Customer")}>
-          {(c) => (
-            <Select
-              {...c}
-              value={customerId}
-              onChange={setCustomerId}
-              options={customerOptions}
-              disabled={pending || readOnly}
-            />
-          )}
-        </Field>
+        <CustomerPickerField
+          id="crm-task-customer"
+          value={customerId}
+          onChange={setCustomerId}
+          customerNames={customerNames}
+          allowEmpty
+          disabled={pending || readOnly}
+        />
       )}
       <Field id="crm-task-title" label={t("Task title")}>
         {(c) => (
@@ -464,6 +582,20 @@ function TaskFormDrawer({
               value={status}
               onChange={(val) => setStatus(val as TaskStatus)}
               options={TASK_STATUSES.map((s) => ({ value: s, label: t(STATUS_LABEL[s]) }))}
+              disabled={pending || readOnly}
+            />
+          )}
+        </Field>
+        <Field id="crm-task-priority" label={t("Priority")} className="crm-field">
+          {(c) => (
+            <Select
+              {...c}
+              value={priority}
+              onChange={setPriority}
+              options={[
+                { value: "", label: t("No priority") },
+                ...TASK_PRIORITIES.map((p) => ({ value: p, label: t(PRIORITY_LABEL[p]) })),
+              ]}
               disabled={pending || readOnly}
             />
           )}

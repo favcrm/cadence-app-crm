@@ -1,7 +1,7 @@
 ---
 app: crm
 title: CRM
-version: '0.9.2'
+version: '0.9.3'
 summary: Customer 360 with activity, acquisition, notes, follow-ups, quotes and linked Accounting invoices; sending stays an operator-run host action.
 needs:
   connections: []
@@ -268,7 +268,7 @@ return of the operations.
 ## App-owned storage schema
 
 This package owns its logical storage schema. `app-storage.json` declares
-`app-storage/v1` at `schema_version` 6 with six ordered migrations under
+`app-storage/v1` at `schema_version` 13 with thirteen ordered migrations under
 `storage/`; each migration's `sha256` is the exact raw-byte digest of that
 file. A host refuses this package if a migration is missing or its bytes
 differ from the declared hash, and `needs.requires.contracts` must list
@@ -292,11 +292,17 @@ bounded `contacts` array to the customer record; schema v5 adds typed
 `custom_fields`. Schema v6 adds the `notes` table (`customer_id`, `body`,
 `archived_at`) indexed by `notes_customer_id` and `notes_archived_at` with
 `search_columns: ["body"]` and `immutable_columns: ["customer_id"]` declared
-under `tables.notes`. The bundle also declares `records.aggregate` and
-`records.batch` alongside `table`, `filters`, `sort`, `fields` and
-`omit_fields` selectors on record calls, and ships an agent skill package
-under `skills/crm/`. Contacts, custom fields and notes inherit the workspace
-record policy. Cross-app links are not implemented by these fields.
+under `tables.notes`. Schema v7–v10 add `deals`, `tasks`, and `touchpoints`
+with optional `deal_id` linking on touchpoints. Schema v11 adds extended deal
+columns (`status`, `loss_reason`, `source`, `next_step`, `custom_fields`),
+task columns (`priority`, `origin`, `source_ref`), and touchpoint provenance
+metadata (`external_ref`, `provenance`). Schema v12 adds customer record and
+acquisition provenance, and schema v13 adds quote version tracking. The bundle
+also declares `records.aggregate` and `records.batch` alongside `table`,
+`filters`, `sort`, `fields` and `omit_fields` selectors on record calls, and
+ships an agent skill package under `skills/crm/`. Contacts, custom fields and
+notes inherit the workspace record policy. Cross-app links other than
+Accounting customer/quote drafts are not implemented by these fields.
 `campaigns` and `proposals` declare the host
 absolute `record_bytes` budget (262144) so existing large content is not
 refused; other tables keep the generic 16 KiB record default. The

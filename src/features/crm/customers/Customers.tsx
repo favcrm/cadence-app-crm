@@ -54,6 +54,53 @@ import { canEditCustomer, type Viewer } from "../viewer";
  * title; each section renders its own real heading instead of a
  * second crumb (CAD-863 release correction).
  */
+function safeWebsiteHref(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function escapeCsvCell(value: string): string {
+  const formulaSafe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return `"${formulaSafe.replaceAll("\"", "\"\"")}"`;
+}
+
+function exportCustomersCsv(records: HostRecord[]): void {
+  const headers = ["id", "display_name", "email", "phone", "customer_type", "website", "tags", "consent_email", "consent_sms"];
+  const lines = [
+    headers.map(escapeCsvCell).join(","),
+    ...records.map((rec) => {
+      const profile = viewProfile(rec.profile);
+      return [
+        rec.id,
+        profile.displayName,
+        profile.email ?? "",
+        profile.phone ?? "",
+        profile.customerType ?? "",
+        profile.website ?? "",
+        profile.tags.join("; "),
+        profile.consentEmail ?? "",
+        profile.consentSms ?? "",
+      ]
+        .map(escapeCsvCell)
+        .join(",");
+    }),
+  ];
+  const blob = new Blob([`\uFEFF${lines.join("\r\n")}`], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `crm-customers-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export default function Customers({
   scope,
   viewer,
@@ -422,6 +469,13 @@ function CustomerList({
           {selected.size > 0 && (
             <p className="crm-selection text-label text-ink-300" role="status">
               {formatNumber(selected.size)} {t("selected")}{" "}
+              <button
+                type="button"
+                className="lnk"
+                onClick={() => exportCustomersCsv(records.filter((r) => selected.has(r.id)))}
+              >
+                {t("Export CSV")}
+              </button>{" "}
               <button type="button" className="lnk" onClick={() => setSelected(new Set())}>
                 {t("Clear")}
               </button>
@@ -1108,7 +1162,7 @@ function CustomerWorkspace({
   canDriveDrawer: boolean;
   onClose: () => void;
 }) {
-  const { t } = useLocale();
+  const { t, formatNumber } = useLocale();
   const customer360Actions = ["source.set", "note.create", "note.archive", "activity.log", "task.create", "task.update", "quote.create", "quote.update", "quote.transition", "accounting.link", "invoice.draft_from_quote"];
   const headingRef = useRef<HTMLHeadingElement>(null);
   const moreActionsButton = useRef<HTMLButtonElement>(null);
@@ -1264,7 +1318,17 @@ function CustomerWorkspace({
               label={t("Customer fields")}
               items={[
                 { key: "type", term: t("Customer type"), value: view.customerType === "" ? t("Not specified") : t(view.customerType === "person" ? "Person" : "Organization") },
-                { key: "website", term: t("Website"), value: view.website ?? "—" },
+                {
+                  key: "website",
+                  term: t("Website"),
+                  value: safeWebsiteHref(view.website) ? (
+                    <a className="lnk" href={safeWebsiteHref(view.website)!} target="_blank" rel="noopener noreferrer">
+                      {view.website}
+                    </a>
+                  ) : (
+                    view.website ?? "—"
+                  ),
+                },
                 { key: "tags", term: t("Tags"), value: view.tags.length > 0 ? view.tags.join(", ") : "—" },
               ]}
             />
@@ -1287,8 +1351,16 @@ function CustomerWorkspace({
                     <div>
                       <strong>{contact.name}</strong>
                       {contact.title && <p>{contact.title}</p>}
-                      {contact.email && <p className="num">{contact.email}</p>}
-                      {contact.phone && <p className="num">{contact.phone}</p>}
+                      {contact.email && (
+                        <p className="num">
+                          <a className="lnk" href={`mailto:${contact.email}`}>{contact.email}</a>
+                        </p>
+                      )}
+                      {contact.phone && (
+                        <p className="num">
+                          <a className="lnk" href={`tel:${contact.phone}`}>{contact.phone}</a>
+                        </p>
+                      )}
                     </div>
                     {canWrite && <Button size="sm" aria-label={`${t("Edit contact")} ${contact.name}`} onClick={() => openEditor({ mode: "contact", index })}>{t("Edit")}</Button>}
                   </li>
@@ -1321,6 +1393,24 @@ function CustomerWorkspace({
                 </dd>
               </div>
             </dl>
+          </section>
+          <section className="crm-sect" aria-label={t("Deals")}>
+            <div className="customer-section-heading">
+              <h4>{t("Deals")}</h4>
+              <Button size="sm" variant="ghost" onClick={() => openTab("deals")}>{t("View deals")}</Button>
+            </div>
+            <p className="text-secondary text-ink-400">
+              {dealsLoading && deals.length === 0
+                ? t("Loading pipeline…")
+                : `${formatNumber(deals.length)}${nextDealCursor ? "+" : ""} ${t("Deals")}`}
+            </p>
+            <div className="customer-section-heading">
+              <h4>{t("Tasks")}</h4>
+              <Button size="sm" variant="ghost" onClick={() => openTab("tasks")}>{t("View tasks")}</Button>
+            </div>
+            <p className="text-secondary text-ink-400">
+              {`${formatNumber(tasks.filter((task) => task.status === "open").length)} ${t("Open")}`}
+            </p>
           </section>
           <section className="crm-sect" aria-label={t("Recent activity")}>
             <div className="customer-section-heading">
@@ -1394,6 +1484,13 @@ function CustomerWorkspace({
                     <strong>{deal.title}</strong>
                     <p className="num">{deal.stage} · {deal.currency} {(deal.amountCents / 100).toLocaleString()}</p>
                   </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void patchRoute({ section: "deals", view: "list", record_id: deal.id, segment_id: null })}
+                  >
+                    {t("Open deal")}
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -1445,19 +1542,28 @@ function CustomerWorkspace({
                     <strong>{task.title}</strong>
                     <p className="num">{task.status}{task.dueAt ? ` · ${task.dueAt.slice(0, 10)}` : ""}</p>
                   </div>
-                  {canWrite && task.status === "open" && (
+                  <div className="crm-chips">
                     <Button
                       size="sm"
-                      disabled={taskPending}
-                      onClick={() => {
-                        setTaskPending(true);
-                        void taskMutation.run("task.update", { customer_id: recordId, task_id: task.id, expected_revision: task.revision, patch: { status: "done" } })
-                          .finally(() => setTaskPending(false));
-                      }}
+                      variant="ghost"
+                      onClick={() => void patchRoute({ section: "tasks", view: "list", record_id: task.id, segment_id: null })}
                     >
-                      {t("Mark done")}
+                      {t("Open task")}
                     </Button>
-                  )}
+                    {canWrite && task.status === "open" && (
+                      <Button
+                        size="sm"
+                        disabled={taskPending}
+                        onClick={() => {
+                          setTaskPending(true);
+                          void taskMutation.run("task.update", { customer_id: recordId, task_id: task.id, expected_revision: task.revision, patch: { status: "done" } })
+                            .finally(() => setTaskPending(false));
+                        }}
+                      >
+                        {t("Mark done")}
+                      </Button>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -1534,7 +1640,7 @@ function CustomerWorkspace({
               <div className="customer-contact text-label text-ink-400">
                 {view.email && (
                   <span className="customer-email">
-                    <span>{view.email}</span>
+                    <a className="lnk" href={`mailto:${view.email}`}>{view.email}</a>
                     <button
                       type="button"
                       className="customer-copy-email"
@@ -1565,7 +1671,7 @@ function CustomerWorkspace({
                   </span>
                 )}
                 {view.email && view.phone && <span className="customer-contact-sep" aria-hidden="true">·</span>}
-                {view.phone && <span className="num">{view.phone}</span>}
+                {view.phone && <a className="lnk num" href={`tel:${view.phone}`}>{view.phone}</a>}
               </div>
             )}
           </div>
@@ -1603,7 +1709,15 @@ function CustomerWorkspace({
                 <WorkspaceTabs
                   idPrefix={CUSTOMER_TAB_PREFIX}
                   label="Customer sections"
-                  tabs={CUSTOMER_TABS}
+                  tabs={CUSTOMER_TABS.map((tab) => ({
+                    ...tab,
+                    badge:
+                      tab.id === "deals" && !dealsError && (deals.length > 0 || nextDealCursor)
+                        ? `${deals.length}${nextDealCursor ? "+" : ""}`
+                        : tab.id === "tasks" && !tasksError && tasks.some((item) => item.status === "open")
+                          ? String(tasks.filter((item) => item.status === "open").length)
+                          : null,
+                  }))}
                   active={activeTab}
                   onChange={setActiveTab}
                 >

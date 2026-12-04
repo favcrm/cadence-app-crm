@@ -86,17 +86,29 @@ export interface DealRecord {
   currency: string;
   expectedCloseDate: string | null;
   ownerLabel: string | null;
+  nextStep: string | null;
+  lossReason: string | null;
+  source: string | null;
   notes: string | null;
+}
+
+export interface CurrencyStageTotal {
+  currency: string;
+  count: number;
+  amountCents: number;
 }
 
 export interface DealStageAggregate {
   stage: DealStage;
   count: number;
   amountCents: number;
+  byCurrency: CurrencyStageTotal[];
 }
 
 export type TaskStatus = "open" | "done" | "cancelled";
 export const TASK_STATUSES: readonly TaskStatus[] = ["open", "done", "cancelled"];
+export type TaskPriority = "low" | "medium" | "high";
+export const TASK_PRIORITIES: readonly TaskPriority[] = ["low", "medium", "high"];
 
 export interface TaskRecord {
   id: string;
@@ -105,6 +117,7 @@ export interface TaskRecord {
   dealId: string | null;
   title: string;
   status: TaskStatus;
+  priority: string | null;
   dueAt: string | null;
   assignee: string | null;
   notes: string | null;
@@ -376,6 +389,9 @@ export function parseDealRecord(row: unknown): DealRecord {
     currency: typeof fields.currency === "string" && fields.currency ? fields.currency : "HKD",
     expectedCloseDate: typeof fields.expected_close_date === "string" ? fields.expected_close_date : null,
     ownerLabel: typeof fields.owner_label === "string" ? fields.owner_label : null,
+    nextStep: typeof fields.next_step === "string" ? fields.next_step : null,
+    lossReason: typeof fields.loss_reason === "string" ? fields.loss_reason : null,
+    source: typeof fields.source === "string" ? fields.source : null,
     notes: typeof fields.notes === "string" ? fields.notes : null,
   };
 }
@@ -392,6 +408,7 @@ export function parseTaskRecord(row: unknown): TaskRecord {
     dealId: typeof fields.deal_id === "string" ? fields.deal_id : null,
     title: fields.title,
     status: asTaskStatus(fields.status),
+    priority: typeof fields.priority === "string" ? fields.priority : null,
     dueAt: typeof fields.due_at === "string" ? fields.due_at : null,
     assignee: typeof fields.assignee === "string" ? fields.assignee : null,
     notes: typeof fields.notes === "string" ? fields.notes : null,
@@ -617,28 +634,43 @@ export const hostActions = {
     assertScope(scope);
     const value = await serviceCall<{ groups?: unknown }>(scope, "records.aggregate", {
       table: "deals",
-      group_by: ["stage"],
+      group_by: ["stage", "currency"],
       sum: ["amount_cents"],
       ...(query ? { query } : {}),
     });
-    const byStage = new Map<DealStage, DealStageAggregate>();
+    const byStage = new Map<DealStage, Map<string, CurrencyStageTotal>>();
     for (const stage of DEAL_STAGES) {
-      byStage.set(stage, { stage, count: 0, amountCents: 0 });
+      byStage.set(stage, new Map());
     }
     if (Array.isArray(value?.groups)) {
       for (const entry of value.groups) {
         if (!entry || typeof entry !== "object") continue;
-        const g = entry as { key?: { stage?: unknown }; count?: unknown; sums?: { amount_cents?: unknown } };
+        const g = entry as { key?: { stage?: unknown; currency?: unknown }; count?: unknown; sums?: { amount_cents?: unknown } };
         const stage = asDealStage(g.key?.stage);
+        const currency = typeof g.key?.currency === "string" && g.key.currency.trim()
+          ? g.key.currency.trim().toUpperCase()
+          : "HKD";
         const count = typeof g.count === "number" && Number.isFinite(g.count) ? g.count : 0;
         const amountCents =
           typeof g.sums?.amount_cents === "number" && Number.isFinite(g.sums.amount_cents)
             ? g.sums.amount_cents
             : 0;
-        byStage.set(stage, { stage, count, amountCents });
+        const currencyMap = byStage.get(stage)!;
+        const existing = currencyMap.get(currency);
+        if (existing) {
+          existing.count += count;
+          existing.amountCents += amountCents;
+        } else {
+          currencyMap.set(currency, { currency, count, amountCents });
+        }
       }
     }
-    return DEAL_STAGES.map((stage) => byStage.get(stage)!);
+    return DEAL_STAGES.map((stage) => {
+      const byCurrency = [...byStage.get(stage)!.values()].sort((a, b) => a.currency.localeCompare(b.currency));
+      const count = byCurrency.reduce((sum, item) => sum + item.count, 0);
+      const amountCents = byCurrency.reduce((sum, item) => sum + item.amountCents, 0);
+      return { stage, count, amountCents, byCurrency };
+    });
   },
 
   async createDeal(
@@ -651,6 +683,9 @@ export const hostActions = {
       currency?: string;
       expectedCloseDate?: string | null;
       ownerLabel?: string | null;
+      nextStep?: string | null;
+      lossReason?: string | null;
+      source?: string | null;
       notes?: string | null;
     },
     dealId?: string,
@@ -672,6 +707,9 @@ export const hostActions = {
         currency: (input.currency?.trim() || "HKD").slice(0, 8),
         expected_close_date: input.expectedCloseDate?.trim() || null,
         owner_label: input.ownerLabel?.trim() || null,
+        next_step: input.nextStep?.trim() || null,
+        loss_reason: input.lossReason?.trim() || null,
+        source: input.source?.trim() || null,
         notes: input.notes?.trim() || null,
       },
     });
@@ -689,6 +727,9 @@ export const hostActions = {
       currency: string;
       expectedCloseDate: string | null;
       ownerLabel: string | null;
+      nextStep: string | null;
+      lossReason: string | null;
+      source: string | null;
       notes: string | null;
     }>,
   ): Promise<DealRecord> {
@@ -704,6 +745,9 @@ export const hostActions = {
     if (patch.currency !== undefined) profile.currency = patch.currency.trim() || "HKD";
     if (patch.expectedCloseDate !== undefined) profile.expected_close_date = patch.expectedCloseDate?.trim() || null;
     if (patch.ownerLabel !== undefined) profile.owner_label = patch.ownerLabel?.trim() || null;
+    if (patch.nextStep !== undefined) profile.next_step = patch.nextStep?.trim() || null;
+    if (patch.lossReason !== undefined) profile.loss_reason = patch.lossReason?.trim() || null;
+    if (patch.source !== undefined) profile.source = patch.source?.trim() || null;
     if (patch.notes !== undefined) profile.notes = patch.notes?.trim() || null;
     const value = await serviceCall<{ record?: unknown }>(scope, "records.update", {
       table: "deals",
@@ -752,6 +796,7 @@ export const hostActions = {
       customerId?: string | null;
       dealId?: string | null;
       status?: TaskStatus;
+      priority?: string | null;
       dueAt?: string | null;
       assignee?: string | null;
       notes?: string | null;
@@ -773,6 +818,7 @@ export const hostActions = {
         deal_id: input.dealId || null,
         title,
         status: input.status ?? "open",
+        priority: input.priority?.trim() || null,
         due_at: input.dueAt?.trim() || null,
         assignee: input.assignee?.trim() || null,
         notes: input.notes?.trim() || null,
@@ -785,7 +831,7 @@ export const hostActions = {
     scope: HostScope,
     taskId: string,
     expectedRevision: number,
-    patch: Partial<{ title: string; status: TaskStatus; dueAt: string | null; assignee: string | null; notes: string | null }>,
+    patch: Partial<{ title: string; status: TaskStatus; priority: string | null; dueAt: string | null; assignee: string | null; notes: string | null }>,
   ): Promise<TaskRecord> {
     assertScope(scope);
     assertRecordId(taskId);
@@ -795,6 +841,7 @@ export const hostActions = {
     const profile: Record<string, unknown> = {};
     if (patch.title !== undefined) profile.title = patch.title.trim();
     if (patch.status !== undefined) profile.status = patch.status;
+    if (patch.priority !== undefined) profile.priority = patch.priority?.trim() || null;
     if (patch.dueAt !== undefined) profile.due_at = patch.dueAt?.trim() || null;
     if (patch.assignee !== undefined) profile.assignee = patch.assignee?.trim() || null;
     if (patch.notes !== undefined) profile.notes = patch.notes?.trim() || null;

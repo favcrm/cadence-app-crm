@@ -709,6 +709,15 @@ export function CustomerActivity({ scope, customerId, canWrite, actions, onAcces
   );
 }
 
+function formatMajorAmount(minor: number, currencyCode?: string): string {
+  const code = currencyCode?.trim() ? currencyCode.trim().toUpperCase() : "HKD";
+  const value = (minor / 100).toLocaleString(undefined, {
+    minimumFractionDigits: minor % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  return `${code} ${value}`;
+}
+
 export function CustomerDocuments({ scope, customerId, canWrite, actions, onAccessLost }: Props & { onAccessLost: () => void }) {
   const { t, formatNumber } = useLocale();
   const [page, setPage] = useState<Documents | null>(null);
@@ -724,6 +733,7 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions, onAcce
   const [editTarget, setEditTarget] = useState<{ id: string; revision: number } | null>(null);
   const [title, setTitle] = useState("");
   const [lines, setLines] = useState<QuoteLine[]>([{ description: "", quantity: 1 }]);
+  const [unitInputs, setUnitInputs] = useState<string[]>([""]);
   const [currency, setCurrency] = useState("");
   const [valid, setValid] = useState("");
   const [evidence, setEvidence] = useState("");
@@ -751,6 +761,7 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions, onAcce
     setEditTarget(null);
     setTitle("");
     setLines([{ description: "", quantity: 1 }]);
+    setUnitInputs([""]);
     setCurrency("");
     setValid("");
     setEvidence("");
@@ -798,6 +809,7 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions, onAcce
     setEditTarget(null);
     setTitle("");
     setLines([{ description: "", quantity: 1 }]);
+    setUnitInputs([""]);
     setCurrency("");
     setValid("");
     setEvidence("");
@@ -826,11 +838,9 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions, onAcce
     setEditTarget(doc ? { id: doc.id, revision: doc.revision! } : null);
     setSelected(doc ?? null);
     setTitle(doc?.title ?? "");
-    setLines(
-      doc?.lines?.length
-        ? doc.lines.map((line) => ({ ...line }))
-        : [{ description: "", quantity: 1 }],
-    );
+    const nextLines = doc?.lines?.length ? doc.lines.map((line) => ({ ...line })) : [{ description: "", quantity: 1 }];
+    setLines(nextLines);
+    setUnitInputs(nextLines.map((line) => (line.unit_minor !== undefined ? String(line.unit_minor / 100) : "")));
     setCurrency(doc?.currency ?? "");
     setValid(doc?.valid_through ?? "");
     setEditing(true);
@@ -1016,28 +1026,40 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions, onAcce
                 />
               </label>
               <label>
-                {t("Unit amount (minor units)")}
+                {t("Unit amount")}
                 <input
                   type="number"
                   min="0"
-                  step="1"
-                  value={line.unit_minor ?? ""}
+                  step="0.01"
+                  value={unitInputs[index] ?? ""}
                   onChange={(e) => {
                     const value = e.target.value;
+                    setUnitInputs((old) => old.map((x, i) => (i === index ? value : x)));
+                    const trimmed = value.trim();
+                    const num = trimmed === "" ? NaN : Number(trimmed);
                     setLines((old) =>
                       old.map((x, i) => {
                         if (i !== index) return x;
                         const { unit_minor: _, ...rest } = x;
-                        return value === "" ? rest : { ...rest, unit_minor: Number(value) };
+                        if (trimmed === "" || !Number.isFinite(num) || num < 0) return rest;
+                        return { ...rest, unit_minor: Math.round(num * 100) };
                       }),
                     );
                   }}
                 />
               </label>
+              {line.unit_minor !== undefined && (
+                <p className="num">
+                  {t("Line subtotal")}: {formatMajorAmount(Math.max(0, Math.trunc(line.quantity || 0)) * line.unit_minor, currency)}
+                </p>
+              )}
               {lines.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => setLines((old) => old.filter((_, i) => i !== index))}
+                  onClick={() => {
+                    setLines((old) => old.filter((_, i) => i !== index));
+                    setUnitInputs((old) => old.filter((_, i) => i !== index));
+                  }}
                 >
                   {t("Remove line")}
                 </button>
@@ -1047,7 +1069,10 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions, onAcce
           {lines.length < 25 && (
             <button
               type="button"
-              onClick={() => setLines((old) => [...old, { description: "", quantity: 1 }])}
+              onClick={() => {
+                setLines((old) => [...old, { description: "", quantity: 1 }]);
+                setUnitInputs((old) => [...old, ""]);
+              }}
             >
               {t("Add line")}
             </button>
@@ -1060,6 +1085,15 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions, onAcce
             {t("Valid through")}
             <input type="date" value={valid} onChange={(e) => setValid(e.target.value)} />
           </label>
+          {lines.some((line) => line.unit_minor !== undefined) && (
+            <p className="num">
+              {t("Quote total")}:{" "}
+              {formatMajorAmount(
+                lines.reduce((sum, line) => sum + Math.max(0, Math.trunc(line.quantity || 0)) * (line.unit_minor ?? 0), 0),
+                currency,
+              )}
+            </p>
+          )}
           <div>
             <button disabled={mutation.busy || !title.trim()}>{t("Save quote")}</button>{" "}
             <button type="button" disabled={mutation.busy} onClick={cancelQuote}>
@@ -1076,11 +1110,18 @@ export function CustomerDocuments({ scope, customerId, canWrite, actions, onAcce
             {selected.version !== undefined ? ` · v${selected.version}` : ""}
           </p>
           {selected.lines?.map((line, index) => (
-            <p key={index}>
+            <p key={index} className="num">
               {line.description} · {line.quantity}
-              {line.unit_minor !== undefined ? ` × ${line.unit_minor}` : ""}
+              {line.unit_minor !== undefined
+                ? ` × ${formatMajorAmount(line.unit_minor, selected.currency)} = ${formatMajorAmount(Math.max(0, line.quantity) * line.unit_minor, selected.currency)}`
+                : ""}
             </p>
           ))}
+          {typeof selected.total_minor === "number" && (
+            <p className="num">
+              {t("Total")}: {formatMajorAmount(selected.total_minor, selected.currency)}
+            </p>
+          )}
           {selected.valid_through && (
             <p>
               {t("Valid through")}: {selected.valid_through}
