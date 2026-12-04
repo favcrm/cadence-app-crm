@@ -1,12 +1,13 @@
 import { useLocale } from "../locale";
 import { ApiError, Button, DataTable, EmptyState, ErrorNotice, Field, Loading, Notice, Select } from "@cadence/screen-ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import CustomerPickerField from "../CustomerPickerField";
 import FrameDrawer from "../FrameDrawer";
 import { onScopeRetired } from "../../../bridge/scope";
 import { patchRoute } from "../../../bridge/route";
 import { queryPatch, readQueryParams, type QueryParams } from "../../../domain/routeParams";
 import { useRouteParams, useRouteParamSync } from "../useRouteParams";
-import { QueryRefresh, useCrmQuery } from "../resources";
+import { QueryRefresh } from "../resources";
 import {
   DEAL_STAGES,
   hostActions,
@@ -76,28 +77,27 @@ export default function Deals({
     };
   }, [query, committed]);
 
-  const listState = useCrmQuery(
-    scope,
-    "records.list",
-    { table: "deals", query: committed || undefined, stage: stageFilter || undefined, limit: 100 },
-    (raw) => {
-      const page = raw as { records?: unknown[] };
-      return Array.isArray(page?.records) ? { records: page.records } : { records: [] };
-    },
-  );
   const [deals, setDeals] = useState<DealRecord[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [stageTotals, setStageTotals] = useState<DealStageAggregate[] | null>(null);
   const [customerNames, setCustomerNames] = useState<Record<string, string>>({});
   const [dealsError, setDealsError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const requestRef = useRef(0);
 
   const canWrite = viewer.operator === true && !viewer.canvas && (viewer.canCreate ?? !viewer.readOnly);
 
   useEffect(() => {
     if (viewer.operator !== true) return;
     let active = true;
+    const reqId = ++requestRef.current;
+    setLoading(true);
+    setLoadingMore(false);
     setDealsError(null);
     setStageTotals(null);
+    setNextCursor(null);
     void Promise.all([
       hostActions.listDeals(scope, {
         query: committed || undefined,
@@ -108,8 +108,9 @@ export default function Deals({
       hostActions.list(scope, { limit: 100 }).catch(() => null),
     ])
       .then(([listRes, aggs, custRes]) => {
-        if (!active) return;
+        if (!active || reqId !== requestRef.current) return;
         setDeals(listRes.deals);
+        setNextCursor(listRes.nextCursor);
         setStageTotals(aggs);
         if (custRes) {
           const map: Record<string, string> = {};
@@ -123,17 +124,43 @@ export default function Deals({
         }
       })
       .catch((err: unknown) => {
-        if (!active) return;
+        if (!active || reqId !== requestRef.current) return;
         if (err instanceof ApiError && err.status === 404) {
           setDeals([]);
+          setNextCursor(null);
           return;
         }
         setDealsError(hostErrorText(err, t("Could not load deals.")));
+      })
+      .finally(() => {
+        if (active && reqId === requestRef.current) setLoading(false);
       });
     return () => {
       active = false;
     };
   }, [scope, viewer.operator, committed, stageFilter, reloadNonce, drawerRefresh, t]);
+
+  const loadMoreDeals = async () => {
+    if (!nextCursor || loadingMore) return;
+    const reqId = requestRef.current;
+    setLoadingMore(true);
+    setDealsError(null);
+    try {
+      const page = await hostActions.listDeals(scope, {
+        query: committed || undefined,
+        stage: stageFilter || undefined,
+        limit: 100,
+        cursor: nextCursor,
+      });
+      if (reqId !== requestRef.current) return;
+      setDeals((current) => [...new Map([...current, ...page.deals].map((item) => [item.id, item])).values()]);
+      setNextCursor(page.nextCursor);
+    } catch (err: unknown) {
+      if (reqId === requestRef.current) setDealsError(hostErrorText(err, t("Could not load deals.")));
+    } finally {
+      if (reqId === requestRef.current) setLoadingMore(false);
+    }
+  };
 
   const selectedDeal = recordId !== null ? deals.find((d) => d.id === recordId) ?? null : null;
 
@@ -186,7 +213,13 @@ export default function Deals({
               onClick={() => setStageFilter(stage)}
             >
               <span>{t(STAGE_LABEL[stage])}{aggregate && <small>{formatNumber(aggregate.count)}</small>}</span>
-              {aggregate && <small>{formatAmount(aggregate.amountCents, "HKD")}</small>}
+              {aggregate && (
+                aggregate.byCurrency.length > 0
+                  ? aggregate.byCurrency.map((entry) => (
+                      <small key={entry.currency} className="num">{formatAmount(entry.amountCents, entry.currency)}</small>
+                    ))
+                  : <small className="num">{formatAmount(0, "HKD")}</small>
+              )}
             </button>
           );
         })}
@@ -196,13 +229,13 @@ export default function Deals({
       {viewer.operator && !viewer.canvas && !canWrite && (
         <Notice state="read-only">{t("Read-only view. Record creation and edits are unavailable.")}</Notice>
       )}
-      {viewer.operator && listState.loading && deals.length === 0 && !dealsError && (
+      {viewer.operator && loading && deals.length === 0 && !dealsError && (
         <Loading>{t("Loading pipeline…")}</Loading>
       )}
       {viewer.operator && dealsError && (
         <ErrorNotice onRetry={() => setReloadNonce((n) => n + 1)}>{dealsError}</ErrorNotice>
       )}
-      {viewer.operator && !dealsError && deals.length === 0 && !listState.loading && (
+      {viewer.operator && !dealsError && deals.length === 0 && !loading && (
         <EmptyState name="deals" title={t(committed || stageFilter ? "No deals match these filters" : "No deals yet")}>
           {committed || stageFilter ? (
             <Button size="sm" onClick={() => { setQuery(""); setCommitted(""); setStageFilter(""); }}>{t("Clear filters")}</Button>
@@ -213,7 +246,7 @@ export default function Deals({
       )}
       {viewer.operator && deals.length > 0 && (
         <>
-          <span role="status"><QueryRefresh updating={listState.updating} /></span>
+          <span role="status"><QueryRefresh updating={(loading && deals.length > 0) || loadingMore} /></span>
           <DataTable<DealRecord>
             label={t("Pipeline")}
             wrapClassName="crm-table-wrap"
@@ -233,7 +266,18 @@ export default function Deals({
               {
                 key: "customer",
                 header: t("Customer"),
-                cell: (deal) => customerNames[deal.customerId] ?? deal.customerId,
+                cell: (deal) => (
+                  <button
+                    type="button"
+                    className="lnk"
+                    onClick={() => {
+                      void patchRoute({ section: "customers", view: "list", record_id: deal.customerId, segment_id: null })
+                        .catch((err: unknown) => setDealsError(hostErrorText(err, t("Could not open customer."))));
+                    }}
+                  >
+                    {customerNames[deal.customerId] ?? deal.customerId}
+                  </button>
+                ),
               },
               {
                 key: "stage",
@@ -246,12 +290,24 @@ export default function Deals({
                 cell: (deal) => <span className="num">{formatAmount(deal.amountCents, deal.currency)}</span>,
               },
               {
+                key: "owner",
+                header: t("Owner"),
+                cell: (deal) => deal.ownerLabel ?? "—",
+              },
+              {
                 key: "close",
                 header: t("Expected close"),
                 cell: (deal) => <span className="num">{deal.expectedCloseDate ?? "—"}</span>,
               },
             ]}
           />
+          {nextCursor && (
+            <div className="crm-pager">
+              <Button size="sm" loading={loadingMore} disabled={loadingMore} onClick={() => void loadMoreDeals()}>
+                {t("Load more deals")}
+              </Button>
+            </div>
+          )}
         </>
       )}
 
@@ -364,6 +420,9 @@ function DealFormDrawer({
   const [amountInput, setAmountInput] = useState(existing ? String(existing.amountCents / 100) : "0");
   const [currency, setCurrency] = useState(existing?.currency ?? "HKD");
   const [closeDate, setCloseDate] = useState(existing?.expectedCloseDate ?? "");
+  const [ownerLabel, setOwnerLabel] = useState(existing?.ownerLabel ?? "");
+  const [nextStep, setNextStep] = useState(existing?.nextStep ?? "");
+  const [lossReason, setLossReason] = useState(existing?.lossReason ?? "");
   const [notes, setNotes] = useState(existing?.notes ?? "");
   const [pending, setPending] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -395,6 +454,9 @@ function DealFormDrawer({
           amountCents,
           currency: currency.trim() || "HKD",
           expectedCloseDate: closeDate.trim() || null,
+          ownerLabel: ownerLabel.trim() || null,
+          nextStep: nextStep.trim() || null,
+          lossReason: stage === "lost" ? lossReason.trim() || null : null,
           notes: notes.trim() || null,
         });
       } else {
@@ -405,6 +467,9 @@ function DealFormDrawer({
           amountCents,
           currency: currency.trim() || "HKD",
           expectedCloseDate: closeDate.trim() || null,
+          ownerLabel: ownerLabel.trim() || null,
+          nextStep: nextStep.trim() || null,
+          lossReason: stage === "lost" ? lossReason.trim() || null : null,
           notes: notes.trim() || null,
         });
       }
@@ -420,11 +485,6 @@ function DealFormDrawer({
     }
   };
 
-  const customerOptions = Object.entries(customerNames).map(([id, name]) => ({
-    value: id,
-    label: `${name} (${id})`,
-  }));
-
   const panel = (
     <div className="crm-list">
       {formError && <ErrorNotice>{formError}</ErrorNotice>}
@@ -437,27 +497,13 @@ function DealFormDrawer({
         </button>
       )}
       {!existing && (
-        <Field id="crm-deal-customer" label={t("Customer")}>
-          {(c) =>
-            customerOptions.length > 0 ? (
-              <Select
-                {...c}
-                value={customerId}
-                onChange={setCustomerId}
-                options={customerOptions}
-                disabled={pending || readOnly}
-              />
-            ) : (
-              <input
-                {...c}
-                className="field"
-                value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                disabled={pending || readOnly}
-              />
-            )
-          }
-        </Field>
+        <CustomerPickerField
+          id="crm-deal-customer"
+          value={customerId}
+          onChange={setCustomerId}
+          customerNames={customerNames}
+          disabled={pending || readOnly}
+        />
       )}
       <Field id="crm-deal-title" label={t("Deal title")}>
         {(c) => (
@@ -510,18 +556,58 @@ function DealFormDrawer({
           )}
         </Field>
       </div>
-      <Field id="crm-deal-close" label={t("Expected close date")}>
+      <div className="crm-field-row flex gap-2">
+        <Field id="crm-deal-close" label={t("Expected close date")} className="crm-field">
+          {(c) => (
+            <input
+              {...c}
+              type="date"
+              className="field"
+              value={closeDate}
+              onChange={(e) => setCloseDate(e.target.value)}
+              disabled={pending || readOnly}
+            />
+          )}
+        </Field>
+        <Field id="crm-deal-owner" label={t("Owner")} className="crm-field">
+          {(c) => (
+            <input
+              {...c}
+              className="field"
+              value={ownerLabel}
+              maxLength={120}
+              onChange={(e) => setOwnerLabel(e.target.value)}
+              disabled={pending || readOnly}
+            />
+          )}
+        </Field>
+      </div>
+      <Field id="crm-deal-next-step" label={t("Next step")}>
         {(c) => (
           <input
             {...c}
-            type="date"
             className="field"
-            value={closeDate}
-            onChange={(e) => setCloseDate(e.target.value)}
+            value={nextStep}
+            maxLength={200}
+            onChange={(e) => setNextStep(e.target.value)}
             disabled={pending || readOnly}
           />
         )}
       </Field>
+      {stage === "lost" && (
+        <Field id="crm-deal-loss-reason" label={t("Loss reason")}>
+          {(c) => (
+            <input
+              {...c}
+              className="field"
+              value={lossReason}
+              maxLength={200}
+              onChange={(e) => setLossReason(e.target.value)}
+              disabled={pending || readOnly}
+            />
+          )}
+        </Field>
+      )}
       <Field id="crm-deal-notes" label={t("Notes")}>
         {(c) => (
           <textarea
