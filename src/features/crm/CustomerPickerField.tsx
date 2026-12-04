@@ -1,5 +1,5 @@
 import { Field } from "@cadence/screen-ui";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useLocale } from "./locale";
 
 function formatChoice(id: string, name?: string): string {
@@ -41,9 +41,15 @@ export default function CustomerPickerField({
   const { t } = useLocale();
   const listId = useId();
   const entries = Object.entries(customerNames);
+  const lastReportedRef = useRef(value);
+  const dirtyRef = useRef(false);
   const [text, setText] = useState(() => (value ? formatChoice(value, customerNames[value]) : ""));
 
   useEffect(() => {
+    const externalValueChanged = value !== lastReportedRef.current;
+    if (!externalValueChanged && dirtyRef.current) return;
+    lastReportedRef.current = value;
+    if (externalValueChanged) dirtyRef.current = false;
     setText(value ? formatChoice(value, customerNames[value]) : "");
   }, [value, customerNames]);
 
@@ -73,8 +79,11 @@ export default function CustomerPickerField({
             disabled={disabled}
             onChange={(e) => {
               const next = e.target.value;
+              const resolved = resolveCustomerInput(next, entries);
+              dirtyRef.current = true;
+              lastReportedRef.current = resolved;
               setText(next);
-              onChange(resolveCustomerInput(next, entries));
+              onChange(resolved);
             }}
           />
           {entries.length > 0 && (

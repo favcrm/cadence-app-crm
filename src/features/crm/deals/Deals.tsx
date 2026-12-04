@@ -94,6 +94,7 @@ export default function Deals({
     let active = true;
     const reqId = ++requestRef.current;
     setLoading(true);
+    setLoadingMore(false);
     setDealsError(null);
     setStageTotals(null);
     setNextCursor(null);

@@ -115,6 +115,7 @@ export default function Tasks({
     let active = true;
     const reqId = ++requestRef.current;
     setLoading(true);
+    setLoadingMore(false);
     setTasksError(null);
     setNextCursor(null);
     void Promise.all([
@@ -370,14 +371,14 @@ export default function Tasks({
                 : []),
             ]}
           />
-          {nextCursor && (
-            <div className="crm-pager">
-              <Button size="sm" loading={loadingMore} disabled={loadingMore} onClick={() => void loadMoreTasks()}>
-                {t("Load more tasks")}
-              </Button>
-            </div>
-          )}
         </>
+      )}
+      {viewer.operator && !tasksError && nextCursor && (
+        <div className="crm-pager">
+          <Button size="sm" loading={loadingMore} disabled={loadingMore} onClick={() => void loadMoreTasks()}>
+            {t("Load more tasks")}
+          </Button>
+        </div>
       )}
 
       {view === "new" && canWrite && (
