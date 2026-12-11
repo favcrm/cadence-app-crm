@@ -2,24 +2,24 @@
 app: crm
 title: CRM
 version: '0.9.3'
-summary: Customer 360 with activity, acquisition, notes, follow-ups, quotes and linked Accounting invoices; sending stays an operator-run host action.
+summary: Customer 360 with activity, acquisition, notes, follow-ups, quotes and linked Accounting invoices; campaign sending stays owner-approved.
 needs:
   connections: []
   requires:
     contracts: {app-screens: [1], screen-records: [1], screen-startup: [1], app-storage: [1], crm-customer-360: [1]}
 listing:
-  tagline: Run customer records and campaigns with an agent you can audit
+  tagline: Manage customer records, quotes and campaigns with owner oversight
   category: customers
   tags: [email, crm]
   publisher:
     name: Cadence
-  about: CRM keeps your customer list, notes and segments, drafts reviewed campaign content and prepares an audience through host-owned controls. At the operator’s chosen autonomy, a scoped agent can create and update customers, add notes, build rule or selected-member segments, apply its email proposal, approve content and freeze the audience. The final test and send stay guarded host actions.
+  about: CRM keeps your customer directory, activity, notes, deals, follow-ups, quotes and segments in one workspace, linked with Accounting invoices. Your assistant can draft reviewed campaign briefs, update customer records, log notes and build segments under the approval rules you choose, while campaign approvals, audience freezes, test sends and live sends remain controlled by the workspace owner.
   can:
-    - Keep customer records with tags, consent, notes and a static or rule-based segment
-    - Draft one reviewed email brief per run
-    - Apply an assistant draft, approve content and freeze the exact audience
-    - Run record writes autonomously at the operator’s chosen autonomy level
-    - Keep unsubscriptions and send history for good
+    - Keep Customer 360 records with contacts, tags, consent, notes, deals and follow-ups
+    - Create quotes and link customers with Accounting invoices
+    - Build static or rule-based customer segments and draft reviewed campaign briefs
+    - Apply assistant drafts, approve campaign content and lock the audience before sending
+    - Preserve unsubscribe status and full campaign send history
   screenshots: []
   setup: []
   data:
@@ -28,6 +28,29 @@ listing:
       - Campaign content, audiences and send history
       - Reviewed email-brief text
     personal: true
+  i18n:
+    zh-HK:
+      title: CRM 客戶管理
+      tagline: 集中管理客戶檔案、報價與推廣活動，每項變更均有審批把關
+      summary: 提供 Customer 360 客戶全景，整合活動紀錄、客戶來源、備註、跟進事項、報價單及關聯會計發票；所有群發電郵均須由擁有人親自操作發送。
+      about: CRM 客戶管理在工作區內備存你的客戶名單、互動紀錄、備註、商機、跟進事項、報價單與客戶分群，並可連結會計賬務發票。在工作區擁有人設定的權限下，助理可協助建立及更新客戶資料、新增備註、建立分群與擬寫經審閱的推廣電郵草稿；而內容審批、鎖定受眾名單、測試發送及正式發送均由擁有人把關。
+      can:
+        - 備存完整客戶檔案，包括聯絡人、標籤、同意狀態、備註、商機及跟進事項
+        - 建立報價單並連結會計賬務的客戶發票
+        - 建立固定或條件分群，並為每次推廣擬寫經審閱的電郵簡報草稿
+        - 套用助理草稿、審批推廣內容，並在發送前鎖定確切的受眾名單
+        - 永久保留取消訂閱狀態與完整的發送歷史紀錄
+    zh-TW:
+      title: CRM 客戶管理
+      tagline: 集中管理客戶檔案、報價與行銷活動，每項變更皆有審核把關
+      summary: 提供 Customer 360 客戶全景，整合活動紀錄、客戶來源、備註、跟進事項、報價單與關聯會計發票；所有群發電子郵件皆須由負責人親自操作發送。
+      about: CRM 客戶管理在工作區內維護你的客戶名單、互動紀錄、備註、商機、跟進事項、報價單與客戶分群，並可連結會計帳務發票。在工作區負責人設定的權限下，助理可協助建立與更新客戶資料、新增備註、建立分群與擬寫經審閱的行銷郵件草稿；而內容核准、鎖定受眾名單、測試寄送與正式發送皆由負責人把關。
+      can:
+        - 維護完整客戶檔案，包含聯絡人、標籤、同意狀態、備註、商機與跟進事項
+        - 建立報價單並連結會計帳務的客戶發票
+        - 建立靜態或條件分群，並為每次行銷擬寫經審閱的郵件簡報草稿
+        - 套用助理草稿、核准行銷內容，並在發送前鎖定確切的受眾名單
+        - 永久保留取消訂閱狀態與完整的寄送歷史紀錄
 ---
 
 # CRM — customer workspace and campaigns
