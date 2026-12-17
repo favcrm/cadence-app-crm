@@ -2,6 +2,7 @@ import { useLocale } from "../locale";
 import { ApiError, Button, DataTable, EmptyState, ErrorNotice, Field, Loading, Notice, Select } from "@cadence/screen-ui";
 import { useEffect, useRef, useState } from "react";
 import CustomerPickerField from "../CustomerPickerField";
+import { DateTimePicker } from "../DateTimePicker";
 import FrameDrawer from "../FrameDrawer";
 import { onScopeRetired } from "../../../bridge/scope";
 import { patchRoute } from "../../../bridge/route";
@@ -522,6 +523,7 @@ function DealFormDrawer({
           {(c) => (
             <Select
               {...c}
+              full
               value={stage}
               onChange={(val) => setStage(val as DealStage)}
               options={DEAL_STAGES.map((s) => ({ value: s, label: t(STAGE_LABEL[s]) }))}
@@ -559,12 +561,12 @@ function DealFormDrawer({
       <div className="crm-field-row flex gap-2">
         <Field id="crm-deal-close" label={t("Expected close date")} className="crm-field">
           {(c) => (
-            <input
-              {...c}
-              type="date"
-              className="field"
+            <DateTimePicker
+              id={c.id}
+              aria-label={t("Expected close date")}
+              mode="date"
               value={closeDate}
-              onChange={(e) => setCloseDate(e.target.value)}
+              onChange={setCloseDate}
               disabled={pending || readOnly}
             />
           )}

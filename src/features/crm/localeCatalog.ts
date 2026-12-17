@@ -1161,6 +1161,17 @@ export const zhTW: Record<string, string> = {
   "Add": "新增",
   "Consent & source": "同意狀態與來源",
   "Edit profile": "編輯檔案",
+  "Select date": "選擇日期",
+  "Select date & time": "選擇日期與時間",
+  "Use today": "今天",
+  "Now": "現在",
+  "Previous month": "上個月",
+  "Next month": "下個月",
+  "Clear date": "清除日期",
+  "Time": "時間",
+  "No time": "不指定時間",
+  "Hour": "小時",
+  "Minute": "分鐘",
 };
 
 /**

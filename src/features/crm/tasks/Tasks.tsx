@@ -2,6 +2,7 @@ import { useLocale } from "../locale";
 import { ApiError, Button, DataTable, EmptyState, ErrorNotice, Field, Loading, Notice, Select } from "@cadence/screen-ui";
 import { useEffect, useRef, useState } from "react";
 import CustomerPickerField from "../CustomerPickerField";
+import { DateTimePicker, dateDraftToStoredIso, formatDueDisplay, storedDueToDraft } from "../DateTimePicker";
 import FrameDrawer from "../FrameDrawer";
 import { patchRoute } from "../../../bridge/route";
 import { onScopeRetired } from "../../../bridge/scope";
@@ -347,7 +348,7 @@ export default function Tasks({
               {
                 key: "due",
                 header: t("Due date"),
-                cell: (task) => <span className="num">{task.dueAt ? task.dueAt.slice(0, 10) : "—"}</span>,
+                cell: (task) => <span className="num">{task.dueAt ? formatDueDisplay(task.dueAt) : "—"}</span>,
               },
               ...(canWrite
                 ? [
@@ -490,7 +491,7 @@ function TaskFormDrawer({
   const [title, setTitle] = useState(existing?.title ?? "");
   const [status, setStatus] = useState<TaskStatus>(existing?.status ?? "open");
   const [priority, setPriority] = useState(existing?.priority ?? "");
-  const [dueAt, setDueAt] = useState(existing?.dueAt ? existing.dueAt.slice(0, 10) : "");
+  const [dueAt, setDueAt] = useState(storedDueToDraft(existing?.dueAt));
   const [assignee, setAssignee] = useState(existing?.assignee ?? "");
   const [notes, setNotes] = useState(existing?.notes ?? "");
   const [pending, setPending] = useState(false);
@@ -511,7 +512,7 @@ function TaskFormDrawer({
           title: trimmedTitle,
           status,
           priority: priority.trim() || null,
-          dueAt: dueAt.trim() || null,
+          dueAt: dateDraftToStoredIso(dueAt),
           assignee: assignee.trim() || null,
           notes: notes.trim() || null,
         });
@@ -521,7 +522,7 @@ function TaskFormDrawer({
           title: trimmedTitle,
           status,
           priority: priority.trim() || null,
-          dueAt: dueAt.trim() || null,
+          dueAt: dateDraftToStoredIso(dueAt),
           assignee: assignee.trim() || null,
           notes: notes.trim() || null,
         });
@@ -580,6 +581,7 @@ function TaskFormDrawer({
           {(c) => (
             <Select
               {...c}
+              full
               value={status}
               onChange={(val) => setStatus(val as TaskStatus)}
               options={TASK_STATUSES.map((s) => ({ value: s, label: t(STATUS_LABEL[s]) }))}
@@ -591,6 +593,7 @@ function TaskFormDrawer({
           {(c) => (
             <Select
               {...c}
+              full
               value={priority}
               onChange={setPriority}
               options={[
@@ -603,12 +606,12 @@ function TaskFormDrawer({
         </Field>
         <Field id="crm-task-due" label={t("Due date")} className="crm-field">
           {(c) => (
-            <input
-              {...c}
-              type="date"
-              className="field"
+            <DateTimePicker
+              id={c.id}
+              aria-label={t("Due date")}
+              mode="datetime"
               value={dueAt}
-              onChange={(e) => setDueAt(e.target.value)}
+              onChange={setDueAt}
               disabled={pending || readOnly}
             />
           )}

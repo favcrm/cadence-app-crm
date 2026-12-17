@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError } from "@cadence/screen-ui";
+import { ApiError, Select } from "@cadence/screen-ui";
 import {
   serviceCall as transportCall,
   type CustomerCallArgs,
@@ -8,6 +8,7 @@ import {
 import { patchRoute } from "../../../bridge/route";
 import { parseNoteRecord, type DealRecord, type HostScope } from "../hostActions";
 import { useLocale } from "../locale";
+import { DateTimePicker, dateDraftToEpochSeconds } from "../DateTimePicker";
 
 export type Customer360Event = {
   event_id: string;
@@ -325,6 +326,7 @@ export function CustomerSource({
           }}
           onSubmit={async (e) => {
             e.preventDefault();
+            const firstObservedAt = dateDraftToEpochSeconds(first);
             const applied = await mutation.run("source.set", {
               customer_id: customerId,
               expected_revision: source.revision,
@@ -332,23 +334,21 @@ export function CustomerSource({
               ...(detail.trim() ? { detail: detail.trim() } : {}),
               ...(evidence.trim() ? { evidence_ref: evidence.trim() } : {}),
               ...(reason.trim() ? { reason: reason.trim() } : {}),
-              ...(first
-                ? { first_observed_at: Math.floor(new Date(`${first}T00:00:00Z`).getTime() / 1000) }
-                : {}),
+              ...(firstObservedAt !== undefined ? { first_observed_at: firstObservedAt } : {}),
             });
             if (applied) setEditing(false);
           }}
         >
-          <label className="crm-field-stack">
+          <div className="crm-field-stack">
             <span>{t("Acquisition channel")}</span>
-            <select className="field" value={channel} onChange={(e) => setChannel(e.target.value)}>
-              {channels.map((x) => (
-                <option key={x} value={x}>
-                  {t(x)}
-                </option>
-              ))}
-            </select>
-          </label>
+            <Select
+              full
+              aria-label={t("Acquisition channel")}
+              value={channel}
+              onChange={setChannel}
+              options={channels.map((x) => ({ value: x, label: t(x) }))}
+            />
+          </div>
           <label className="crm-field-stack">
             <span>{t("Details")}</span>
             <input className="field" value={detail} onChange={(e) => setDetail(e.target.value)} />
@@ -357,10 +357,15 @@ export function CustomerSource({
             <span>{t("Evidence reference")}</span>
             <input className="field" value={evidence} onChange={(e) => setEvidence(e.target.value)} />
           </label>
-          <label className="crm-field-stack">
+          <div className="crm-field-stack">
             <span>{t("First observed date")}</span>
-            <input className="field" type="date" value={first} onChange={(e) => setFirst(e.target.value)} />
-          </label>
+            <DateTimePicker
+              mode="date"
+              aria-label={t("First observed date")}
+              value={first}
+              onChange={setFirst}
+            />
+          </div>
           <label className="crm-field-stack">
             <span>{t("Reason for correction")}</span>
             <input className="field" value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -625,47 +630,58 @@ export function CustomerActivity({
                 />
               </label>
               <div className="crm-composer-meta">
-                <label className="crm-field-stack">
+                <div className="crm-field-stack">
                   <span>{t("Interaction type")}</span>
-                  <select className="field" value={interaction} onChange={(e) => setInteraction(e.target.value)}>
-                    {["whatsapp", "call", "meeting", "email", "other"].map((x) => (
-                      <option key={x} value={x}>
-                        {t(x)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="crm-field-stack">
+                  <Select
+                    full
+                    aria-label={t("Interaction type")}
+                    value={interaction}
+                    onChange={setInteraction}
+                    options={["whatsapp", "call", "meeting", "email", "other"].map((x) => ({
+                      value: x,
+                      label: t(x),
+                    }))}
+                  />
+                </div>
+                <div className="crm-field-stack">
                   <span>{t("Direction")}</span>
-                  <select
-                    className="field"
+                  <Select
+                    full
+                    aria-label={t("Direction")}
                     value={direction}
-                    onChange={(e) => setDirection(e.target.value as "outbound" | "inbound" | "internal")}
-                  >
-                    <option value="outbound">{t("Outbound")}</option>
-                    <option value="inbound">{t("Inbound")}</option>
-                    <option value="internal">{t("Internal")}</option>
-                  </select>
-                </label>
+                    onChange={(value) => setDirection(value as "outbound" | "inbound" | "internal")}
+                    options={[
+                      { value: "outbound", label: t("Outbound") },
+                      { value: "inbound", label: t("Inbound") },
+                      { value: "internal", label: t("Internal") },
+                    ]}
+                  />
+                </div>
                 {(customerDeals.length > 0 || selectedDeal || nextDealCursor) && (
-                  <label className="crm-field-stack">
+                  <div className="crm-field-stack">
                     <span>{t("Deal (optional)")}</span>
-                    <select
-                      className="field"
+                    <Select
+                      full
+                      aria-label={t("Deal (optional)")}
                       value={selectedDeal?.id ?? ""}
-                      onChange={(e) =>
-                        setDeal(customerDeals.find((item) => item.id === e.target.value) ?? null)
+                      onChange={(value) =>
+                        setDeal(
+                          value
+                            ? ([...(selectedDeal ? [selectedDeal] : []), ...customerDeals].find(
+                                (item) => item.id === value,
+                              ) ?? null)
+                            : null,
+                        )
                       }
-                    >
-                      <option value="">{t("No deal")}</option>
-                      {selectedDeal && !customerDeals.some((item) => item.id === selectedDeal.id) && (
-                        <option value={selectedDeal.id}>{selectedDeal.title}</option>
-                      )}
-                      {customerDeals.map((item) => (
-                        <option key={item.id} value={item.id}>{item.title}</option>
-                      ))}
-                    </select>
-                  </label>
+                      options={[
+                        { value: "", label: t("No deal") },
+                        ...(selectedDeal && !customerDeals.some((item) => item.id === selectedDeal.id)
+                          ? [{ value: selectedDeal.id, label: selectedDeal.title }]
+                          : []),
+                        ...customerDeals.map((item) => ({ value: item.id, label: item.title })),
+                      ]}
+                    />
+                  </div>
                 )}
               </div>
               {dealsError && <p role="alert" className="text-micro text-fail">{dealsError}</p>}
@@ -687,14 +703,13 @@ export function CustomerActivity({
               className="crm-composer-form"
               onSubmit={async (e) => {
                 e.preventDefault();
+                const dueAtSeconds = dateDraftToEpochSeconds(due);
                 if (
                   await mutation.run("task.create", {
                     customer_id: customerId,
                     title: task.trim(),
                     priority,
-                    ...(due
-                      ? { due_at: Math.floor(new Date(`${due}T00:00:00Z`).getTime() / 1000) }
-                      : {}),
+                    ...(dueAtSeconds !== undefined ? { due_at: dueAtSeconds } : {}),
                   })
                 ) {
                   setTask("");
@@ -717,22 +732,29 @@ export function CustomerActivity({
                 />
               </label>
               <div className="crm-composer-meta">
-                <label className="crm-field-stack">
+                <div className="crm-field-stack">
                   <span>{t("Due date")}</span>
-                  <input className="field" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
-                </label>
-                <label className="crm-field-stack">
+                  <DateTimePicker
+                    mode="datetime"
+                    aria-label={t("Due date")}
+                    value={due}
+                    onChange={setDue}
+                  />
+                </div>
+                <div className="crm-field-stack">
                   <span>{t("Priority")}</span>
-                  <select
-                    className="field"
+                  <Select
+                    full
+                    aria-label={t("Priority")}
                     value={priority}
-                    onChange={(e) => setPriority(e.target.value as "low" | "medium" | "high")}
-                  >
-                    <option value="low">{t("Low")}</option>
-                    <option value="medium">{t("Medium")}</option>
-                    <option value="high">{t("High")}</option>
-                  </select>
-                </label>
+                    onChange={(value) => setPriority(value as "low" | "medium" | "high")}
+                    options={[
+                      { value: "low", label: t("Low") },
+                      { value: "medium", label: t("Medium") },
+                      { value: "high", label: t("High") },
+                    ]}
+                  />
+                </div>
               </div>
               <div className="crm-composer-foot">
                 <button type="submit" className="btn btn-sm btn-primary" disabled={mutation.busy || !task.trim()}>
@@ -1394,10 +1416,15 @@ export function CustomerDocuments({
               <span>{t("Currency")}</span>
               <input className="field" maxLength={3} value={currency} onChange={(e) => setCurrency(e.target.value)} />
             </label>
-            <label className="crm-field-stack">
+            <div className="crm-field-stack">
               <span>{t("Valid through")}</span>
-              <input className="field" type="date" value={valid} onChange={(e) => setValid(e.target.value)} />
-            </label>
+              <DateTimePicker
+                mode="date"
+                aria-label={t("Valid through")}
+                value={valid}
+                onChange={setValid}
+              />
+            </div>
           </div>
           {lines.some((line) => line.unit_minor !== undefined) && (
             <p className="num text-secondary font-medium text-ink-100">
