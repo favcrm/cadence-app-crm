@@ -106,15 +106,21 @@ test("activity keeps an explicitly selected customer deal through a list refresh
     { id: "deal-2", title: "Other deal", customerId: "customer-2" },
   ] });
   expect(element.textContent).not.toContain("Other deal");
-  const select = [...element.querySelectorAll("select")].find(s => [...s.options].some(o => o.value === "deal-1"));
+  const dealTrigger = element.querySelector('button[role="combobox"][aria-label="Deal (optional)"]');
+  expect(dealTrigger).toBeTruthy();
   const input = element.querySelector('input[required]');
   await act(async () => {
-    select.value = "deal-1"; select.dispatchEvent(new Event("change", { bubbles: true }));
+    dealTrigger.click();
+  });
+  const dealOption = [...document.querySelectorAll('[role="option"]')].find(o => o.textContent.includes("Customer deal"));
+  expect(dealOption).toBeTruthy();
+  await act(async () => {
+    dealOption.click();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Called");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await render({ deals: [] });
-  expect(select.value).toBe("deal-1");
+  expect(dealTrigger.textContent).toContain("Customer deal");
   await act(async () => input.closest("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(calls.find(call => call.args.crm_operation === "activity.log").args.crm_args).toMatchObject({ customer_id: "customer-1", deal_id: "deal-1" });
   await act(async () => root.unmount()); element.remove();

@@ -16,18 +16,18 @@
     {
       "name": "client.js",
       "media_type": "text/javascript",
-      "size": 453160,
-      "sha256": "sha256:eda81c7f85f0d7a9db5d77e414dd35f05125eddbe18d2bd80c89a44b812814ce"
+      "size": 466537,
+      "sha256": "sha256:5206f3ccd4efbe7fd2b8b1f98a5f165989f2c614d8e5c1c45032448e7a9cbf97"
     },
     {
       "name": "crm.css",
       "media_type": "text/css",
-      "size": 59307,
-      "sha256": "sha256:c225e24cae1b95b5469eac9bd880c26f869ddf6b4986d5654decf9704827cd79"
+      "size": 64191,
+      "sha256": "sha256:5f2f9fd75fa4fb3ab5a875d78363fd7f353bb74f8a5bd7a1299fb2c3545e6220"
     }
   ],
   "provenance": {
-    "source_digest": "sha256:0c3827390c8e8c85fdca70ec2950f810d2c714a7f41b495fcb6a8e0a45265847",
+    "source_digest": "sha256:cf90c89dc4db40c04232c9b865ba7a9a66c2757eedcb2d26cb72afe469ded3a2",
     "sdk_digest": "sha256:fd65c974511e63b3996e9fa7e438fb4e39df5f508d11636116ef150fcc123e35",
     "toolchain_digest": "sha256:e21cfc8222db408abe6ba5a482520639d9cf4b96481c19aff4b4246af8a65e42"
   },

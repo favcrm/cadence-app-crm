@@ -5,6 +5,7 @@ import FrameDrawer from "../FrameDrawer";
 import ImportCsvDrawer from "./ImportCsvDrawer";
 import MergeCustomerDrawer from "./MergeCustomerDrawer";
 import { CustomerActivity, CustomerDocuments, CustomerSource, useCustomer360Mutation, type ActivitySummary, type DocumentsSummary } from "./Customer360";
+import { DateTimePicker, dateDraftToEpochSeconds, formatDueDisplay } from "../DateTimePicker";
 import WorkspaceTabs from "../WorkspaceTabs";
 import { onScopeRetired,useScreenSurface } from "../../../bridge/scope";
 import { patchRoute } from "../../../bridge/route";
@@ -1028,8 +1029,10 @@ function CustomFieldForm({
           <Select id={c.id} aria-label={t("Value")} value={fields.value} full
             onChange={(value) => set({ value })}
             options={[{ value: "", label: t("Choose") }, { value: "true", label: t("Yes") }, { value: "false", label: t("No") }]} />
+        ) : fields.type === "date" ? (
+          <DateTimePicker id={c.id} aria-label={t("Value")} mode="date" value={fields.value} onChange={(value) => set({ value })} />
         ) : (
-          <input {...c} className="field" type={fields.type === "date" ? "date" : "text"}
+          <input {...c} className="field" type="text"
             inputMode={fields.type === "number" ? "decimal" : undefined} value={fields.value}
             onChange={(event) => set({ value: event.target.value })} maxLength={fields.type === "text" ? 1000 : undefined} autoComplete="off" />
         )}
@@ -1435,7 +1438,7 @@ function CustomerWorkspace({
               {openTasks.length === 0
                 ? t("All caught up")
                 : openTasks[0]?.dueAt
-                  ? `${t("Due")} ${openTasks[0].dueAt.slice(0, 10)}`
+                  ? `${t("Due")} ${formatDueDisplay(openTasks[0].dueAt)}`
                   : `${formatNumber(tasks.length)} ${t("total")}`}
             </span>
           </div>
@@ -1582,7 +1585,7 @@ function CustomerWorkspace({
                           )}
                         </div>
                         <p className="num">
-                          {task.dueAt ? `${t("Due")} ${task.dueAt.slice(0, 10)}` : t("No due date")}
+                          {task.dueAt ? `${t("Due")} ${formatDueDisplay(task.dueAt)}` : t("No due date")}
                           {task.assignee ? ` · ${task.assignee}` : ""}
                         </p>
                       </div>
@@ -1678,7 +1681,15 @@ function CustomerWorkspace({
                 {(c) => <input {...c} className="field" maxLength={200} value={dealNextStepDraft} onChange={(e) => setDealNextStepDraft(e.target.value)} />}
               </Field>
               <Field label={t("Expected close date")} id="crm-cust-deal-close" className="crm-field">
-                {(c) => <input {...c} type="date" className="field" value={dealCloseDateDraft} onChange={(e) => setDealCloseDateDraft(e.target.value)} />}
+                {(c) => (
+                  <DateTimePicker
+                    id={c.id}
+                    aria-label={t("Expected close date")}
+                    mode="date"
+                    value={dealCloseDateDraft}
+                    onChange={setDealCloseDateDraft}
+                  />
+                )}
               </Field>
             </div>
             {dealFormError && <ErrorNotice bare>{dealFormError}</ErrorNotice>}
@@ -1749,11 +1760,12 @@ function CustomerWorkspace({
               if (!trimmed) { setTaskFormError(t("Task title is required.")); return; }
               setTaskPending(true);
               setTaskFormError(null);
+              const dueAtSeconds = dateDraftToEpochSeconds(taskDueDraft);
               void taskMutation.run("task.create", {
                 customer_id: recordId,
                 title: trimmed,
                 priority: taskPriorityDraft,
-                ...(taskDueDraft ? { due_at: Math.floor(new Date(`${taskDueDraft}T00:00:00Z`).getTime() / 1000) } : {}),
+                ...(dueAtSeconds !== undefined ? { due_at: dueAtSeconds } : {}),
               })
                 .then((applied) => {
                   if (applied) {
@@ -1770,7 +1782,15 @@ function CustomerWorkspace({
                 {(c) => <input {...c} className="field" maxLength={200} value={taskTitleDraft} onChange={(e) => setTaskTitleDraft(e.target.value)} />}
               </Field>
               <Field label={t("Due date")} id="crm-cust-task-due" className="crm-field">
-                {(c) => <input {...c} type="date" className="field" value={taskDueDraft} onChange={(e) => setTaskDueDraft(e.target.value)} />}
+                {(c) => (
+                  <DateTimePicker
+                    id={c.id}
+                    aria-label={t("Due date")}
+                    mode="datetime"
+                    value={taskDueDraft}
+                    onChange={setTaskDueDraft}
+                  />
+                )}
               </Field>
               <Field label={t("Priority")} id="crm-cust-task-priority" className="crm-field">
                 {(c) => (
@@ -1809,7 +1829,7 @@ function CustomerWorkspace({
                       </div>
                       <p className="num">
                         {task.status}
-                        {task.dueAt ? ` · ${task.dueAt.slice(0, 10)}` : ""}
+                        {task.dueAt ? ` · ${formatDueDisplay(task.dueAt)}` : ""}
                         {task.assignee ? ` · ${task.assignee}` : ""}
                       </p>
                     </div>
