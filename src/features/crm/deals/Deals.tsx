@@ -29,6 +29,27 @@ const STAGE_LABEL: Record<DealStage, string> = {
   lost: "Lost",
 };
 
+const OPEN_STAGES: readonly DealStage[] = ["lead", "qualified", "proposal"];
+const CURRENCY_OPTIONS = ["HKD", "USD", "CNY", "SGD", "EUR", "GBP"] as const;
+
+function dealStageTone(stage: DealStage): "ok" | "warn" | undefined {
+  if (stage === "won") return "ok";
+  if (stage === "proposal" || stage === "qualified") return "warn";
+  return undefined;
+}
+
+function summarizeOpenPipeline(stageTotals: DealStageAggregate[] | null): Array<{ currency: string; amountCents: number }> {
+  if (!stageTotals) return [];
+  const totals = new Map<string, number>();
+  for (const agg of stageTotals) {
+    if (!OPEN_STAGES.includes(agg.stage)) continue;
+    for (const entry of agg.byCurrency) {
+      totals.set(entry.currency, (totals.get(entry.currency) ?? 0) + entry.amountCents);
+    }
+  }
+  return [...totals.entries()].map(([currency, amountCents]) => ({ currency, amountCents }));
+}
+
 function formatAmount(cents: number, currency: string): string {
   const value = (cents / 100).toLocaleString(undefined, {
     minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
@@ -60,6 +81,11 @@ export default function Deals({
   const [query, setQuery] = useState(initialParams.q);
   const [committed, setCommitted] = useState(initialParams.q);
   const [stageFilter, setStageFilter] = useState<DealStage | "">("");
+  const [viewMode, setViewMode] = useState<"table" | "board">("table");
+  const [movingDealId, setMovingDealId] = useState<string | null>(null);
+  const [moveNotice, setMoveNotice] = useState<string | null>(null);
+  const [draggedDealId, setDraggedDealId] = useState<string | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<DealStage | null>(null);
 
   useRouteParamSync<QueryParams>({ q: committed }, readQueryParams, queryPatch, (next) => {
     setQuery(next.q);
@@ -163,7 +189,30 @@ export default function Deals({
     }
   };
 
+  const moveDealStage = async (deal: DealRecord, nextStage: DealStage) => {
+    if (!canWrite || movingDealId !== null || deal.stage === nextStage) return;
+    setMovingDealId(deal.id);
+    setMoveNotice(null);
+    setDealsError(null);
+    try {
+      const updated = await hostActions.updateDeal(scope, deal.id, deal.revision, { stage: nextStage });
+      setDeals((current) => current.map((item) => (item.id === deal.id ? updated : item)));
+      setReloadNonce((n) => n + 1);
+    } catch (err: unknown) {
+      if (isApprovalRequired(err)) {
+        setMoveNotice(t("Waiting for the owner's approval — nothing has changed yet."));
+      } else {
+        setDealsError(hostErrorText(err, t("Could not save deal.")));
+      }
+    } finally {
+      setMovingDealId(null);
+    }
+  };
+
   const selectedDeal = recordId !== null ? deals.find((d) => d.id === recordId) ?? null : null;
+  const openTotals = summarizeOpenPipeline(stageTotals);
+  const visibleStages: readonly DealStage[] =
+    viewMode === "board" && stageFilter !== "" ? [stageFilter] : DEAL_STAGES;
 
   return (
     <section aria-label={t("Deals list")} className="crm-list crm-list-controls">
@@ -185,13 +234,34 @@ export default function Deals({
             placeholder={t("Search deals…")}
           />
         </div>
-        {canWrite && (
-          <div className="crm-list-actions">
+        <div className="crm-list-actions">
+          <div className="crm-segmented" role="group" aria-label={t("Pipeline view")}>
+            <button
+              type="button"
+              className="crm-segmented-btn"
+              aria-pressed={viewMode === "table"}
+              onClick={() => setViewMode("table")}
+            >
+              {t("Table")}
+            </button>
+            <button
+              type="button"
+              className="crm-segmented-btn"
+              aria-pressed={viewMode === "board"}
+              onClick={() => {
+                setViewMode("board");
+                if (stageFilter !== "") setStageFilter("");
+              }}
+            >
+              {t("Board")}
+            </button>
+          </div>
+          {canWrite && (
             <Button variant="primary" className="crm-list-create" onClick={() => onView("new")}>
               {t("New deal")}
             </Button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
       <div className="crm-pipeline-stages" role="group" aria-label={t("Filter deals by stage")}>
         <button
@@ -200,8 +270,14 @@ export default function Deals({
           aria-pressed={stageFilter === ""}
           onClick={() => setStageFilter("")}
         >
-          <span>{t("All stages")}</span>
-          {viewer.operator && stageTotals && <small>{formatNumber(stageTotals.reduce((sum, agg) => sum + agg.count, 0))}</small>}
+          <span>{t("All stages")}{viewer.operator && stageTotals && <small>{formatNumber(stageTotals.reduce((sum, agg) => sum + agg.count, 0))}</small>}</span>
+          {viewer.operator && stageTotals && (
+            openTotals.length > 0
+              ? openTotals.map((entry) => (
+                  <small key={entry.currency} className="num">{formatAmount(entry.amountCents, entry.currency)}</small>
+                ))
+              : <small className="num">{formatAmount(0, "HKD")}</small>
+          )}
         </button>
         {DEAL_STAGES.map((stage) => {
           const aggregate = viewer.operator ? stageTotals?.find((item) => item.stage === stage) : undefined;
@@ -236,72 +312,206 @@ export default function Deals({
       {viewer.operator && dealsError && (
         <ErrorNotice onRetry={() => setReloadNonce((n) => n + 1)}>{dealsError}</ErrorNotice>
       )}
+      {moveNotice && <Notice>{moveNotice}</Notice>}
       {viewer.operator && !dealsError && deals.length === 0 && !loading && (
         <EmptyState name="deals" title={t(committed || stageFilter ? "No deals match these filters" : "No deals yet")}>
           {committed || stageFilter ? (
             <Button size="sm" onClick={() => { setQuery(""); setCommitted(""); setStageFilter(""); }}>{t("Clear filters")}</Button>
           ) : (
-            <p>{t("Track revenue opportunities linked to customers across lead, qualified, proposal, won, and lost stages.")}</p>
+            <span>{t("Track revenue opportunities linked to customers across lead, qualified, proposal, won, and lost stages.")}</span>
           )}
         </EmptyState>
       )}
       {viewer.operator && deals.length > 0 && (
         <>
-          <span role="status"><QueryRefresh updating={(loading && deals.length > 0) || loadingMore} /></span>
-          <DataTable<DealRecord>
-            label={t("Pipeline")}
-            wrapClassName="crm-table-wrap"
-            tableClassName="crm-table"
-            rowKey={(deal) => deal.id}
-            rows={deals}
-            columns={[
-              {
-                key: "title",
-                header: t("Deal"),
-                cell: (deal) => (
-                  <button type="button" className="lnk" onClick={() => onSelect(deal.id)}>
-                    {deal.title}
-                  </button>
-                ),
-              },
-              {
-                key: "customer",
-                header: t("Customer"),
-                cell: (deal) => (
-                  <button
-                    type="button"
-                    className="lnk"
-                    onClick={() => {
-                      void patchRoute({ section: "customers", view: "list", record_id: deal.customerId, segment_id: null })
-                        .catch((err: unknown) => setDealsError(hostErrorText(err, t("Could not open customer."))));
+          <span role="status"><QueryRefresh updating={(loading && deals.length > 0) || loadingMore || movingDealId !== null} /></span>
+          {viewMode === "table" ? (
+            <DataTable<DealRecord>
+              label={t("Pipeline")}
+              wrapClassName="crm-table-wrap"
+              tableClassName="crm-table"
+              rowKey={(deal) => deal.id}
+              rowProps={(deal) => ({
+                className: "crm-row-open",
+                onClick: (e: { target: EventTarget }) => {
+                  if ((e.target as HTMLElement).closest("button, input, a")) return;
+                  onSelect(deal.id);
+                },
+              })}
+              rows={deals}
+              columns={[
+                {
+                  key: "title",
+                  header: t("Deal"),
+                  cell: (deal) => (
+                    <div>
+                      <button type="button" className="lnk" onClick={() => onSelect(deal.id)}>
+                        {deal.title}
+                      </button>
+                      {deal.nextStep && (
+                        <span className="crm-cell-sub">{deal.nextStep}</span>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  key: "customer",
+                  header: t("Customer"),
+                  cell: (deal) => (
+                    <button
+                      type="button"
+                      className="lnk"
+                      onClick={() => {
+                        void patchRoute({ section: "customers", view: "list", record_id: deal.customerId, segment_id: null })
+                          .catch((err: unknown) => setDealsError(hostErrorText(err, t("Could not open customer."))));
+                      }}
+                    >
+                      {customerNames[deal.customerId] ?? deal.customerId}
+                    </button>
+                  ),
+                },
+                {
+                  key: "stage",
+                  header: t("Stage"),
+                  cell: (deal) => (
+                    <span className="chip" data-tone={dealStageTone(deal.stage)}>
+                      {t(STAGE_LABEL[deal.stage])}
+                    </span>
+                  ),
+                },
+                {
+                  key: "amount",
+                  header: t("Value"),
+                  cell: (deal) => <span className="num">{formatAmount(deal.amountCents, deal.currency)}</span>,
+                },
+                {
+                  key: "owner",
+                  header: t("Owner"),
+                  cell: (deal) => deal.ownerLabel ?? "—",
+                },
+                {
+                  key: "close",
+                  header: t("Expected close"),
+                  cell: (deal) => <span className="num">{deal.expectedCloseDate ?? "—"}</span>,
+                },
+              ]}
+            />
+          ) : (
+            <div className="crm-kanban" role="region" aria-label={t("Pipeline board")}>
+              {visibleStages.map((stage) => {
+                const colDeals = deals.filter((deal) => deal.stage === stage);
+                const aggregate = stageTotals?.find((item) => item.stage === stage);
+                const colCount = aggregate?.count ?? colDeals.length;
+                return (
+                  <section
+                    key={stage}
+                    aria-label={t(STAGE_LABEL[stage])}
+                    className="crm-kanban-col"
+                    data-drop-active={dragOverStage === stage || undefined}
+                    onDragOver={(e) => {
+                      if (!canWrite) return;
+                      e.preventDefault();
+                      if (dragOverStage !== stage) setDragOverStage(stage);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setDragOverStage((cur) => (cur === stage ? null : cur));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverStage(null);
+                      const id = draggedDealId || e.dataTransfer.getData("text/plain");
+                      setDraggedDealId(null);
+                      if (!id) return;
+                      const target = deals.find((item) => item.id === id);
+                      if (target) void moveDealStage(target, stage);
                     }}
                   >
-                    {customerNames[deal.customerId] ?? deal.customerId}
-                  </button>
-                ),
-              },
-              {
-                key: "stage",
-                header: t("Stage"),
-                cell: (deal) => <span className="chip">{t(STAGE_LABEL[deal.stage])}</span>,
-              },
-              {
-                key: "amount",
-                header: t("Value"),
-                cell: (deal) => <span className="num">{formatAmount(deal.amountCents, deal.currency)}</span>,
-              },
-              {
-                key: "owner",
-                header: t("Owner"),
-                cell: (deal) => deal.ownerLabel ?? "—",
-              },
-              {
-                key: "close",
-                header: t("Expected close"),
-                cell: (deal) => <span className="num">{deal.expectedCloseDate ?? "—"}</span>,
-              },
-            ]}
-          />
+                    <header className="crm-kanban-col-head">
+                      <div className="crm-kanban-col-title">
+                        <span className="chip" data-tone={dealStageTone(stage)}>
+                          {t(STAGE_LABEL[stage])}
+                        </span>
+                        <span className="num text-micro text-ink-400">{formatNumber(colCount)}</span>
+                      </div>
+                      {aggregate && (
+                        <div className="text-micro text-ink-400 num">
+                          {aggregate.byCurrency.length > 0
+                            ? aggregate.byCurrency.map((entry) => formatAmount(entry.amountCents, entry.currency)).join(" · ")
+                            : formatAmount(0, "HKD")}
+                        </div>
+                      )}
+                    </header>
+                    <div className="crm-kanban-cards">
+                      {colDeals.length === 0 ? (
+                        <div className="crm-kanban-empty">{t("No deals")}</div>
+                      ) : (
+                        colDeals.map((deal) => (
+                          <article
+                            key={deal.id}
+                            className="crm-kanban-card"
+                            draggable={canWrite && movingDealId === null}
+                            data-dragging={draggedDealId === deal.id || undefined}
+                            onDragStart={(e) => {
+                              setDraggedDealId(deal.id);
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", deal.id);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedDealId(null);
+                              setDragOverStage(null);
+                            }}
+                          >
+                            <button
+                              type="button"
+                              className="lnk crm-kanban-card-title"
+                              onClick={() => onSelect(deal.id)}
+                            >
+                              {deal.title}
+                            </button>
+                            <div className="crm-kanban-card-meta">
+                              <button
+                                type="button"
+                                className="lnk"
+                                onClick={() => {
+                                  void patchRoute({ section: "customers", view: "list", record_id: deal.customerId, segment_id: null })
+                                    .catch((err: unknown) => setDealsError(hostErrorText(err, t("Could not open customer."))));
+                                }}
+                              >
+                                {customerNames[deal.customerId] ?? deal.customerId}
+                              </button>
+                            </div>
+                            <div className="crm-kanban-card-amount num">
+                              {formatAmount(deal.amountCents, deal.currency)}
+                            </div>
+                            {(deal.expectedCloseDate || deal.ownerLabel || deal.nextStep) && (
+                              <div className="crm-kanban-card-meta">
+                                {deal.expectedCloseDate && <span className="num">{deal.expectedCloseDate}</span>}
+                                {deal.ownerLabel && <span>{deal.ownerLabel}</span>}
+                                {deal.nextStep && <span>{deal.nextStep}</span>}
+                              </div>
+                            )}
+                            {canWrite && (
+                              <Select
+                                size="sm"
+                                full
+                                aria-label={`${t("Move stage")}: ${deal.title}`}
+                                value={deal.stage}
+                                disabled={movingDealId !== null}
+                                onChange={(val) => void moveDealStage(deal, val as DealStage)}
+                                options={DEAL_STAGES.map((s) => ({ value: s, label: t(STAGE_LABEL[s]) }))}
+                              />
+                            )}
+                          </article>
+                        ))
+                      )}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
           {nextCursor && (
             <div className="crm-pager">
               <Button size="sm" loading={loadingMore} disabled={loadingMore} onClick={() => void loadMoreDeals()}>
@@ -533,12 +743,18 @@ function DealFormDrawer({
         </Field>
         <Field id="crm-deal-currency" label={t("Currency")} className="crm-field">
           {(c) => (
-            <input
-              {...c}
-              className="field"
-              value={currency}
-              maxLength={8}
-              onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+            <Select
+              id={c.id}
+              full
+              aria-label={t("Currency")}
+              value={currency || "HKD"}
+              onChange={setCurrency}
+              options={[
+                ...(currency && !CURRENCY_OPTIONS.includes(currency as (typeof CURRENCY_OPTIONS)[number])
+                  ? [{ value: currency, label: currency }]
+                  : []),
+                ...CURRENCY_OPTIONS.map((code) => ({ value: code, label: code })),
+              ]}
               disabled={pending || readOnly}
             />
           )}

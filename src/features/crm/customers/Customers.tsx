@@ -281,8 +281,9 @@ function CustomerList({
       if (jumpRef.current === id) setJumping(null);
     }
   };
-  // Email consent narrows this page only; tags and search filter before paging.
+  // Email consent & type narrow this page only; tags and search filter before paging.
   const [consentFilter, setConsentFilter] = useState(initialList?.consentFilter ?? "");
+  const [typeFilter, setTypeFilter] = useState<"" | "person" | "organization">("");
   useRouteParamSync<QueryParams>({ q: committed }, readQueryParams, queryPatch, (next) => {
     jumpRef.current += 1; setJumping(null);
     setQuery(next.q); setCommitted(next.q); setCursors([]); setPage(0);
@@ -293,8 +294,13 @@ function CustomerList({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [importOpen, setImportOpen] = useState(false);
   const [importBanner, setImportBanner] = useState<string | null>(null);
-  const shown = consentFilter === "" ? records
-    : records.filter((r) => viewProfile(r.profile).consentEmail === consentFilter);
+  const availableTags = Array.from(new Set(records.flatMap((r) => viewProfile(r.profile).tags))).sort((a, b) => a.localeCompare(b));
+  const shown = records.filter((r) => {
+    const prof = viewProfile(r.profile);
+    if (consentFilter !== "" && prof.consentEmail !== consentFilter) return false;
+    if (typeFilter !== "" && prof.customerType !== typeFilter) return false;
+    return true;
+  });
   // Selection never outlives the rows it named.
   useEffect(() => {
     setSelected(new Set());
@@ -333,7 +339,7 @@ function CustomerList({
       jumpRef.current += 1;
       setJumping(null);
       setQuery(""); setCommitted(""); setCursors([]); setPage(0);
-      setConsentFilter(""); setTagFilter("");
+      setConsentFilter(""); setTypeFilter(""); setTagFilter("");
       setSelected(new Set());
     }
   }, [viewer.operator, queryState.failure]);
@@ -365,17 +371,43 @@ function CustomerList({
         {(viewer.operator === true || tagFilter !== "") && (
           <div className="crm-filters" role="group" aria-label={t("Filter customers")}>
             {viewer.operator === true && (
-              <Select
-                value={consentFilter}
-                onChange={setConsentFilter}
-                options={[
-                  { value: "", label: t("Email consent: any") },
-                  { value: "granted", label: t("Granted") },
-                  { value: "unknown", label: t("Unknown") },
-                  { value: "denied", label: t("Withdrawn") },
-                ]}
-                aria-label={t("Filter by email consent")}
-              />
+              <>
+                <Select
+                  value={consentFilter}
+                  onChange={setConsentFilter}
+                  options={[
+                    { value: "", label: t("Email consent: any") },
+                    { value: "granted", label: t("Granted") },
+                    { value: "unknown", label: t("Unknown") },
+                    { value: "denied", label: t("Withdrawn") },
+                  ]}
+                  aria-label={t("Filter by email consent")}
+                />
+                <Select
+                  value={typeFilter}
+                  onChange={(value) => setTypeFilter(value as "" | "person" | "organization")}
+                  options={[
+                    { value: "", label: t("All types") },
+                    { value: "person", label: t("Person") },
+                    { value: "organization", label: t("Organization") },
+                  ]}
+                  aria-label={t("Customer type")}
+                />
+                {(availableTags.length > 0 || tagFilter !== "") && (
+                  <Select
+                    value={tagFilter}
+                    onChange={changeTagFilter}
+                    options={[
+                      { value: "", label: t("All tags") },
+                      ...(tagFilter !== "" && !availableTags.includes(tagFilter)
+                        ? [{ value: tagFilter, label: tagFilter }]
+                        : []),
+                      ...availableTags.map((tag) => ({ value: tag, label: tag })),
+                    ]}
+                    aria-label={t("Tags")}
+                  />
+                )}
+              </>
             )}
             {tagFilter !== "" && (
               <button type="button" className="chip crm-chip-on" onClick={() => changeTagFilter("")} aria-label={t("Clear tag filter {tag}").replace("{tag}", () => tagFilter)}>
@@ -460,7 +492,7 @@ function CustomerList({
           {tagFilter
             ? committed ? t("Clear the tag filter or change your search.") : t("Clear the tag filter to see all customers.")
             : committed === ""
-              ? viewer.canvas ? t("Only real server rows appear here.") : t("Create the first record with New customer. Only real server rows appear here.")
+              ? viewer.canvas ? t("No customer records yet.") : t("Create the first customer with New customer.")
               : t("Clear the search to see every record.")}
         </EmptyState>
       )}
@@ -468,19 +500,22 @@ function CustomerList({
       {viewer.operator && (records.length > 0 || page > 0) && (
         <>
           {selected.size > 0 && (
-            <p className="crm-selection text-label text-ink-300" role="status">
-              {formatNumber(selected.size)} {t("selected")}{" "}
-              <button
-                type="button"
-                className="lnk"
-                onClick={() => exportCustomersCsv(records.filter((r) => selected.has(r.id)))}
-              >
-                {t("Export CSV")}
-              </button>{" "}
-              <button type="button" className="lnk" onClick={() => setSelected(new Set())}>
-                {t("Clear")}
-              </button>
-            </p>
+            <div className="crm-bulk-bar" role="status">
+              <span className="text-label text-ink-200">
+                {formatNumber(selected.size)} {t("selected")}
+              </span>
+              <div className="crm-chips">
+                <Button
+                  size="sm"
+                  onClick={() => exportCustomersCsv(records.filter((r) => selected.has(r.id)))}
+                >
+                  {t("Export CSV")}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+                  {t("Clear")}
+                </Button>
+              </div>
+            </div>
           )}
           {shown.length === 0 && (
             <EmptyState name="customers" title={t("No customers on this page match the filters")}>
@@ -535,17 +570,38 @@ function CustomerList({
                 key: "name",
                 header: t("Name"),
                 cellClassName: "text-ink-100 crm-cell-name",
-                cell: (record) => (
-                  <button type="button" className="lnk" title={viewProfile(record.profile).displayName} onClick={() => onSelect(record.id)}>
-                    {viewProfile(record.profile).displayName}
-                  </button>
-                ),
+                cell: (record) => {
+                  const prof = viewProfile(record.profile);
+                  return (
+                    <span className="crm-name-cell">
+                      <button type="button" className="lnk" title={prof.displayName} onClick={() => onSelect(record.id)}>
+                        {prof.displayName}
+                      </button>
+                      {prof.customerType && (
+                        <span className="chip crm-type-chip">
+                          {t(prof.customerType === "organization" ? "Organization" : "Person")}
+                        </span>
+                      )}
+                    </span>
+                  );
+                },
               },
               {
-                key: "email",
-                header: t("Email"),
+                key: "contact",
+                header: t("Contact"),
                 cellClassName: "num text-ink-300 crm-nowrap",
-                cell: (record) => viewProfile(record.profile).email ?? "—",
+                cell: (record) => {
+                  const prof = viewProfile(record.profile);
+                  if (prof.email && prof.phone) {
+                    return (
+                      <span>
+                        <span>{prof.email}</span>
+                        <span className="crm-cell-sub">{prof.phone}</span>
+                      </span>
+                    );
+                  }
+                  return prof.email ?? prof.phone ?? "—";
+                },
               },
               {
                 key: "tags",

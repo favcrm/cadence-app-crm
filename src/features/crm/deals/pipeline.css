@@ -1,32 +1,50 @@
+/* Boxed pipeline stage strip matching Customer 360 KPI strip aesthetics. */
 .crm .crm-pipeline-stages {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 0.125rem 0.25rem;
+  border: 1px solid var(--color-ink-700);
+  border-radius: 0.5rem;
+  background: var(--color-ink-900);
+  overflow: hidden;
 }
 
 .crm .crm-pipeline-stage {
+  display: grid;
+  gap: 0.15rem;
+  align-content: start;
   min-width: 0;
-  min-height: 2.75rem;
-  padding: 0.25rem 0.5rem;
+  padding: 0.6rem 0.75rem;
   border: 0;
-  border-bottom: 1px solid var(--color-ink-700);
-  border-radius: 0.25rem 0.25rem 0 0;
+  border-right: 1px solid var(--color-ink-700);
   background: transparent;
   color: inherit;
   text-align: start;
   cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.crm .crm-pipeline-stage:last-child {
+  border-right: 0;
 }
 
 .crm .crm-pipeline-stage > span {
   display: flex;
   justify-content: space-between;
-  gap: 0.25rem;
+  align-items: baseline;
+  gap: 0.35rem;
   font-size: var(--text-label);
   font-weight: 600;
+  color: var(--color-ink-200);
   overflow-wrap: anywhere;
 }
 
-.crm .crm-pipeline-stage small {
+.crm .crm-pipeline-stage > span small {
+  color: var(--color-ink-400);
+  font-size: var(--text-micro);
+  font-weight: 500;
+}
+
+.crm .crm-pipeline-stage > small {
   display: block;
   color: var(--color-ink-400);
   font-size: var(--text-micro);
@@ -35,8 +53,12 @@
 }
 
 .crm .crm-pipeline-stage[aria-pressed="true"] {
-  background: var(--color-ink-800);
+  background: var(--color-ink-850);
   box-shadow: inset 0 -2px var(--color-accent);
+}
+
+.crm .crm-pipeline-stage[aria-pressed="true"] > span {
+  color: var(--color-ink-100);
 }
 
 .crm .crm-pipeline-stage:focus-visible {
@@ -46,13 +68,19 @@
 
 @media (hover: hover) {
   .crm .crm-pipeline-stage:hover {
-    background: var(--color-ink-800);
+    background: var(--color-ink-850);
   }
 }
 
-@container (max-width: 36rem) {
+@container (max-width: 40rem) {
   .crm .crm-pipeline-stages {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .crm .crm-pipeline-stage:nth-child(3n) {
+    border-right: 0;
+  }
+  .crm .crm-pipeline-stage:nth-child(-n + 3) {
+    border-bottom: 1px solid var(--color-ink-700);
   }
 }
 
@@ -60,4 +88,110 @@
   .crm .crm-pipeline-stage[aria-pressed="true"] {
     border-bottom: 2px solid Highlight;
   }
+}
+
+/* Pipeline Kanban Board */
+.crm-kanban {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(10.5rem, 1fr));
+  gap: 0.55rem;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+  align-items: start;
+}
+
+.crm-kanban-col {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.55rem;
+  border: 1px solid var(--color-ink-700);
+  border-radius: 0.5rem;
+  background: var(--color-ink-900);
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.crm-kanban-col[data-drop-active="true"] {
+  border-color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-ink-900));
+}
+
+.crm-kanban-col-head {
+  display: grid;
+  gap: 0.15rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--color-ink-700);
+}
+
+.crm-kanban-col-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.crm-kanban-cards {
+  display: grid;
+  gap: 0.5rem;
+  min-height: 5rem;
+  align-content: start;
+}
+
+.crm-kanban-empty {
+  display: grid;
+  place-items: center;
+  min-height: 5rem;
+  padding: 0.75rem;
+  border: 1px dashed var(--color-ink-700);
+  border-radius: 0.375rem;
+  font-size: var(--text-micro);
+  color: var(--color-ink-500);
+  text-align: center;
+}
+
+.crm-kanban-card {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.65rem;
+  border: 1px solid var(--color-ink-700);
+  border-radius: 0.375rem;
+  background: var(--color-ink-850);
+  cursor: grab;
+  transition: border-color 0.15s;
+}
+
+.crm-kanban-card:hover {
+  border-color: var(--color-edge-hover);
+}
+
+.crm-kanban-card[data-dragging="true"] {
+  opacity: 0.55;
+}
+
+.crm-kanban-card-title {
+  text-align: left;
+  font-size: var(--text-secondary);
+  font-weight: 500;
+  color: var(--color-ink-100);
+  line-height: 1.35;
+}
+
+.crm-kanban-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--text-micro);
+  color: var(--color-ink-400);
+}
+
+.crm-kanban-card-amount {
+  font-size: var(--text-label);
+  font-weight: 600;
+  color: var(--color-ink-100);
+}
+
+.crm-kanban-card .select,
+.crm-kanban-card .select-trigger {
+  min-width: 0;
 }

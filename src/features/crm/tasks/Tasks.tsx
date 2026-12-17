@@ -74,7 +74,7 @@ export default function Tasks({
   onSelect: (recordId: string | null) => void;
   drawerRefresh?: number;
 }) {
-  const { t } = useLocale();
+  const { t, formatNumber } = useLocale();
   const routeParams = useRouteParams();
   const [initialParams] = useState(() => readQueryParams(routeParams));
   const [query, setQuery] = useState(initialParams.q);
@@ -196,6 +196,12 @@ export default function Tasks({
   };
 
   const selectedTask = recordId !== null ? tasks.find((item) => item.id === recordId) ?? null : null;
+  const dueCounts = {
+    all: tasks.length,
+    overdue: tasks.filter((item) => matchesDueFilter(item, "overdue")).length,
+    today: tasks.filter((item) => matchesDueFilter(item, "today")).length,
+    upcoming: tasks.filter((item) => matchesDueFilter(item, "upcoming")).length,
+  };
   const visibleTasks = [...tasks]
     .filter((task) => matchesDueFilter(task, dueFilter))
     .sort((a, b) => {
@@ -245,23 +251,32 @@ export default function Tasks({
           </div>
         )}
       </div>
-      <div className="crm-chips" role="group" aria-label={t("Filter tasks by due date")}>
+      <div className="crm-segmented" role="group" aria-label={t("Filter tasks by due date")}>
         {([
           { id: "all", label: "All due dates" },
           { id: "overdue", label: "Overdue" },
           { id: "today", label: "Today" },
           { id: "upcoming", label: "Upcoming" },
-        ] as const).map((item) => (
-          <Button
-            key={item.id}
-            size="sm"
-            variant={dueFilter === item.id ? "primary" : "ghost"}
-            aria-pressed={dueFilter === item.id}
-            onClick={() => setDueFilter(item.id)}
-          >
-            {t(item.label)}
-          </Button>
-        ))}
+        ] as const).map((item) => {
+          const count = dueCounts[item.id];
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="crm-segmented-btn"
+              aria-pressed={dueFilter === item.id}
+              onClick={() => setDueFilter(item.id)}
+            >
+              <span>{t(item.label)}</span>
+              <span
+                className="crm-seg-count num"
+                data-tone={item.id === "overdue" && count > 0 ? "warn" : undefined}
+              >
+                {formatNumber(count)}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {viewer.operator === false && <Notice>{t("You do not have access to customer records.")}</Notice>}
@@ -277,11 +292,25 @@ export default function Tasks({
       {viewer.operator && !tasksError && visibleTasks.length === 0 && !loading && (
         <EmptyState name="tasks" title={t(dueFilter !== "all" || committed ? "No tasks match these filters" : "No tasks found")}>
           {dueFilter !== "all" || committed ? (
-            <Button size="sm" onClick={() => { setQuery(""); setCommitted(""); setDueFilter("all"); }}>
+            <Button size="sm" onClick={() => { setQuery(""); setCommitted(""); setDueFilter("all"); setStatusFilter(""); }}>
               {t("Clear filters")}
             </Button>
           ) : (
-            <p>{t("Keep customer follow-ups, callbacks, and closing steps organized here.")}</p>
+            <span>
+              {t("Keep customer follow-ups, callbacks, and closing steps organized here.")}
+              <span className="crm-inline-actions" style={{ justifyContent: "center", marginTop: "0.5rem" }}>
+                {statusFilter !== "" && (
+                  <Button size="sm" onClick={() => setStatusFilter("")}>
+                    {t("All statuses")}
+                  </Button>
+                )}
+                {canWrite && (
+                  <Button size="sm" variant="primary" onClick={() => onView("new")}>
+                    {t("New task")}
+                  </Button>
+                )}
+              </span>
+            </span>
           )}
         </EmptyState>
       )}
@@ -293,6 +322,13 @@ export default function Tasks({
             wrapClassName="crm-table-wrap"
             tableClassName="crm-table"
             rowKey={(task) => task.id}
+            rowProps={(task) => ({
+              className: "crm-row-open",
+              onClick: (e: { target: EventTarget }) => {
+                if ((e.target as HTMLElement).closest("button, input, a")) return;
+                onSelect(task.id);
+              },
+            })}
             rows={visibleTasks}
             columns={[
               {
@@ -338,7 +374,13 @@ export default function Tasks({
               {
                 key: "priority",
                 header: t("Priority"),
-                cell: (task) => (task.priority ? <span className="chip">{t(PRIORITY_LABEL[task.priority] ?? task.priority)}</span> : "—"),
+                cell: (task) => (
+                  task.priority ? (
+                    <span className="chip" data-tone={task.priority === "high" ? "warn" : undefined}>
+                      {t(PRIORITY_LABEL[task.priority] ?? task.priority)}
+                    </span>
+                  ) : "—"
+                ),
               },
               {
                 key: "assignee",

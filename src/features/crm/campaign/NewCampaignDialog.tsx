@@ -296,7 +296,7 @@ export default function NewCampaignDialog({
           </p>
         )}
         <div className="crm-newc-foot">
-          <span className="text-label text-ink-400">No customer email is sent here. An assistant brief needs a host confirmation.</span>
+          <span className="text-label text-ink-400">{t("No customer email is sent here. An assistant brief needs a host confirmation.")}</span>
           {saved && start === "ai" && (
             <Button size="sm" variant="ghost" onClick={land} disabled={pending}>
               {t("Open without the brief")}

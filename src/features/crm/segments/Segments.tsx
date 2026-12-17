@@ -1,5 +1,5 @@
 import { useLocale } from "../locale";
-import { ApiError,Button,EmptyState,ErrorNotice,Field,Loading,Notice,Select,type DrawerTab } from "@cadence/screen-ui";
+import { ApiError,Button,DataTable,EmptyState,ErrorNotice,Field,Loading,Notice,Select,type DrawerTab } from "@cadence/screen-ui";
 import { useEffect,useMemo,useRef,useState } from "react";
 import FrameDrawer from "../FrameDrawer";
 import { patchRoute } from "../../../bridge/route";
@@ -361,80 +361,86 @@ function SegmentList({
       )}
       {viewer.operator && error === null && !loading && segments.length === 0 && (
         <EmptyState name="segments" title={t("No segments yet")}>
-          {viewer.canvas ? t("Only real server rows appear here.") : t("Create the first saved rule with New segment. Only real server rows appear here.")}
+          {viewer.canvas ? t("No saved segments yet.") : t("Create the first saved rule with New segment.")}
         </EmptyState>
       )}
       <span role="status"><QueryRefresh updating={queryState.updating} /></span>
       {viewer.operator && shown.length > 0 && (
-        <div
-          className="crm-table-wrap"
-          tabIndex={0}
-          role="region"
-          aria-label={t("Segments table — scroll horizontally to reach every column")}
-        >
-          <table className="crm-table">
-            <thead>
-              <tr>
-                <th scope="col">{t("Name")}</th>
-                <th scope="col">{t("Rule")}</th>
-                <th scope="col">{t("Matches")}</th>
-                <th scope="col">{t("Can be emailed")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((segment) => (
-                <tr
-                  key={segment.id}
-                  data-record-id={segment.id}
-                  className="crm-row-open"
-                  onClick={(e) => {
-                    // A click on a control inside the row keeps its own meaning.
-                    if ((e.target as HTMLElement).closest("button, input, a")) return;
-                    onSelect(segment.id);
-                  }}
+        <DataTable
+          label={t("Segments table — scroll horizontally to reach every column")}
+          wrapClassName="crm-table-wrap"
+          tableClassName="crm-table"
+          rowKey={(segment) => segment.id}
+          rowProps={(segment) => ({
+            "data-record-id": segment.id,
+            className: "crm-row-open",
+            onClick: (e: { target: EventTarget }) => {
+              if ((e.target as HTMLElement).closest("button, input, a")) return;
+              onSelect(segment.id);
+            },
+          })}
+          rows={shown}
+          columns={[
+            {
+              key: "name",
+              header: t("Name"),
+              cellClassName: "text-ink-100",
+              cell: (segment) => (
+                <button
+                  type="button"
+                  className="lnk crm-segment-name"
+                  title={segment.id}
+                  onClick={() => onSelect(segment.id)}
                 >
-                  <td className="text-ink-100">
-                    <button type="button" className="lnk crm-segment-name" onClick={() => onSelect(segment.id)}>{segment.name}</button>
-                    <span className="num text-micro text-ink-500"> · {segment.id}</span>
-                  </td>
-                  <td className="text-ink-300">
-                    {segment.segmentType === "static" ? (
-                      <span className="chip">
-                        {formatNumber(segment.memberIds.length)} {t("selected customers")}
-                      </span>
-                    ) : (
-                      <>
-                        <span className="chip">{segment.predicates[0] ? describeRule(segment.predicates[0], t) : "—"}</span>
-                        {segment.predicates.length > 1 && (
-                          <span className="num text-micro text-ink-500"> +{formatNumber(segment.predicates.length - 1)} {t("more")}</span>
-                        )}
-                      </>
+                  {segment.name}
+                </button>
+              ),
+            },
+            {
+              key: "rule",
+              header: t("Rule"),
+              cellClassName: "text-ink-300",
+              cell: (segment) =>
+                segment.segmentType === "static" ? (
+                  <span className="chip">
+                    {formatNumber(segment.memberIds.length)} {t("selected customers")}
+                  </span>
+                ) : (
+                  <>
+                    <span className="chip">{segment.predicates[0] ? describeRule(segment.predicates[0], t) : "—"}</span>
+                    {segment.predicates.length > 1 && (
+                      <span className="num text-micro text-ink-500"> +{formatNumber(segment.predicates.length - 1)} {t("more")}</span>
                     )}
-                  </td>
-                  <td className="num text-ink-300">
-                    {counts[segment.id] ? formatNumber(counts[segment.id]!.baseCount) : "—"}
-                    {counts[segment.id]?.baseCount === 0 && (
-                      // A saved rule that matches nothing is a fact about the
-                      // customers, not a broken count: say so where the zero is.
-                      <span className="text-micro text-ink-500" style={{ display: "block" }}>
-                        {t("No customer matches this rule yet")}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    {counts[segment.id] ? (
-                      <span className="chip" data-tone={counts[segment.id]!.finalCount === 0 ? "warn" : "ok"}>
-                        {formatNumber(counts[segment.id]!.finalCount)}
-                      </span>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </>
+                ),
+            },
+            {
+              key: "matches",
+              header: t("Matches"),
+              cellClassName: "num text-ink-300",
+              cell: (segment) => (
+                <>
+                  {counts[segment.id] ? formatNumber(counts[segment.id]!.baseCount) : "—"}
+                  {counts[segment.id]?.baseCount === 0 && (
+                    <span className="crm-cell-sub">{t("No customer matches this rule yet")}</span>
+                  )}
+                </>
+              ),
+            },
+            {
+              key: "emailable",
+              header: t("Can be emailed"),
+              cell: (segment) =>
+                counts[segment.id] ? (
+                  <span className="chip" data-tone={counts[segment.id]!.finalCount === 0 ? "warn" : "ok"}>
+                    {formatNumber(counts[segment.id]!.finalCount)}
+                  </span>
+                ) : (
+                  "—"
+                ),
+            },
+          ]}
+        />
       )}
       {viewer.operator && !loading && error === null && segments.length > 0 && (
         <>
@@ -487,7 +493,12 @@ function RuleRows({
                 <Select
                   id={c.id}
                   value={rule.field}
-                  onChange={(value) => isSegmentField(value) && set(index, { field: value })}
+                  onChange={(value) => {
+                    if (!isSegmentField(value)) return;
+                    const isConsent = value === "consent_email";
+                    const validConsent = rule.value === "granted" || rule.value === "denied" || rule.value === "unknown";
+                    set(index, isConsent && !validConsent ? { field: value, value: "granted" } : { field: value });
+                  }}
                   options={SEGMENT_FIELDS.map((entry) => ({ value: entry.value, label: t(entry.label) }))}
                   aria-label={`${t("Rule")} ${formatNumber(index + 1)} ${t("field")}`}
                   disabled={disabled}
@@ -516,17 +527,33 @@ function RuleRows({
             disabled={disabled}
             className="crm-field mt-2"
           >
-            {(c) => (
-              <input
-                {...c}
-                className="field"
-                value={rule.value}
-                onChange={(e) => set(index, { value: e.target.value })}
-                maxLength={120}
-                autoComplete="off"
-                placeholder={rule.field === "consent_email" ? "granted" : rule.field === "email_domain" ? "example.com" : "vip"}
-              />
-            )}
+            {(c) =>
+              rule.field === "consent_email" ? (
+                <Select
+                  id={c.id}
+                  value={rule.value}
+                  onChange={(value) => set(index, { value })}
+                  options={[
+                    { value: "granted", label: t("Granted") },
+                    { value: "denied", label: t("Denied") },
+                    { value: "unknown", label: t("Unknown") },
+                  ]}
+                  aria-label={`${t("Value")} ${formatNumber(index + 1)}`}
+                  disabled={disabled}
+                  full
+                />
+              ) : (
+                <input
+                  {...c}
+                  className="field"
+                  value={rule.value}
+                  onChange={(e) => set(index, { value: e.target.value })}
+                  maxLength={120}
+                  autoComplete="off"
+                  placeholder={rule.field === "email_domain" ? "example.com" : "vip"}
+                />
+              )
+            }
           </Field>
           {rules.length > 1 && !disabled && (
             <p className="mt-2">
@@ -535,7 +562,7 @@ function RuleRows({
                 className="lnk text-label"
                 onClick={() => onChange(rules.filter((_, at) => at !== index))}
               >
-                {t("Remove rule")}{formatNumber(index + 1)}
+                {t("Remove rule")} {formatNumber(index + 1)}
               </button>
             </p>
           )}
