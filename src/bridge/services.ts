@@ -40,8 +40,8 @@ export interface CustomerCallArgs {
   "source.set": { customer_id: string; expected_revision: number; channel: string; detail?: string; evidence_ref?: string; first_observed_at?: number; reason?: string };
   "note.create": { customer_id: string; body: string };
   "note.archive": { customer_id: string; note_id: string; expected_revision: number };
-  "activity.log": { customer_id: string; kind: string; summary: string; occurred_at?: number; deal_id?: string };
-  "task.create": { customer_id: string; title: string; due_at?: number; assignee_id?: string; deal_id?: string };
+  "activity.log": { customer_id: string; kind: string; direction?: "inbound" | "outbound" | "internal"; summary: string; occurred_at?: number; deal_id?: string };
+  "task.create": { customer_id: string; title: string; priority?: "low" | "medium" | "high"; due_at?: number; assignee_id?: string; deal_id?: string };
   "task.update": { customer_id: string; task_id: string; expected_revision: number; patch: Record<string, unknown> };
   "documents.list": { customer_id: string; after?: string; limit?: number };
   "documents.show": { customer_id: string; document_ref: { kind: "quote" | "invoice"; id: string } };
