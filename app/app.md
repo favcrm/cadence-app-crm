@@ -1,7 +1,7 @@
 ---
 app: crm
 title: CRM
-version: '0.9.5'
+version: '0.9.6'
 summary: Customer 360 with activity, acquisition, notes, follow-ups, quotes and linked Accounting invoices; campaign sending stays owner-approved.
 needs:
   connections: []

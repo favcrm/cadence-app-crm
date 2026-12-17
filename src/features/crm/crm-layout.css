@@ -142,7 +142,8 @@ main.crm.crm-canvas {
 }
 
 .crm-list-toolbar .crm-search {
-  flex: 0 1 24rem;
+  flex: 1 1 13rem;
+  max-width: 24rem;
 }
 
 .crm-list-toolbar .crm-filters {
@@ -487,7 +488,8 @@ main.crm.crm-canvas {
     white-space: nowrap;
   }
 
-  .crm-customer-table .crm-tags-full {
+  .crm-customer-table .crm-tags-full,
+  .crm-customer-table .crm-type-chip {
     display: none;
   }
 

@@ -1,5 +1,5 @@
 import { useLocale } from "../locale";
-import { Button,ErrorNotice } from "@cadence/screen-ui";
+import { Button, DataTable, EmptyState, ErrorNotice, Loading, Notice } from "@cadence/screen-ui";
 import { useEffect,useState } from "react";
 import {
 type AudienceScope
@@ -47,15 +47,12 @@ export default function CampaignList({
   const listRef = useListMemory(scope, "campaigns", viewer.operator === true && queryState.data !== null, queryState.failure);
   // null = unknown (loading or the read failed): no status is shown then.
   const [sends, setSends] = useState<SendListEntry[] | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | "draft" | "sent">("all");
   // A declared view (campaigns {q}) opens the list searched.
   const [query, setQuery] = useState(() => readQueryParams(routeParams).q);
   const [page, setPage] = useState(0);
   useRouteParamSync<QueryParams>({ q: query.trim() }, readQueryParams, queryPatch, (next) => { setQuery(next.q); setPage(0); }, 400);
   const search = query.trim().toLocaleLowerCase();
-  const filtered = campaigns.filter(campaign => `${campaignTitle(campaign)} ${campaign.subject} ${campaign.campaignId}`.toLocaleLowerCase().includes(search));
-  const pageCount = Math.max(1, Math.ceil(filtered.length / LIST_PAGE_SIZE));
-  const currentPage = Math.min(page, pageCount - 1);
-  const shown = filtered.slice(currentPage * LIST_PAGE_SIZE, (currentPage + 1) * LIST_PAGE_SIZE);
 
   const reloadToken = scope.installId;
   // Pending-only assistant drafts share the same real proposal resource as
@@ -80,6 +77,21 @@ export default function CampaignList({
 
   const sendsOf = (campaignId: string): SendListEntry[] | null =>
     sends === null ? null : sends.filter((row) => row.campaignId === campaignId);
+
+  const filtered = campaigns.filter((campaign) => {
+    if (!`${campaignTitle(campaign)} ${campaign.subject} ${campaign.campaignId}`.toLocaleLowerCase().includes(search)) {
+      return false;
+    }
+    if (sends !== null && statusFilter !== "all") {
+      const status = campaignStatus(sendsOf(campaign.campaignId));
+      if (statusFilter === "draft") return status?.key === "draft";
+      return status !== null && status.key !== "draft";
+    }
+    return true;
+  });
+  const pageCount = Math.max(1, Math.ceil(filtered.length / LIST_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const shown = filtered.slice(currentPage * LIST_PAGE_SIZE, (currentPage + 1) * LIST_PAGE_SIZE);
 
   return (
     <section ref={listRef} aria-label={t("Campaigns list")} className="crm-list crm-list-controls crm-campaign-list">
@@ -108,109 +120,121 @@ export default function CampaignList({
           </Button>
         )}
       </div>
+      {viewer.operator && campaigns.length > 0 && sends !== null && (
+        <div className="crm-segmented" role="group" aria-label={t("Filter campaigns by status")}>
+          {([
+            { id: "all", label: "All statuses" },
+            { id: "draft", label: "Draft" },
+            { id: "sent", label: "Sent" },
+          ] as const).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="crm-segmented-btn"
+              aria-pressed={statusFilter === item.id}
+              onClick={() => { setStatusFilter(item.id); setPage(0); }}
+            >
+              {t(item.label)}
+            </button>
+          ))}
+        </div>
+      )}
       {viewer.operator === null && (
         viewer.access === "unavailable" ? (
-          // CAD-1193: a completed unanswered check is unavailable, not
-          // still checking — the retry re-runs the real access probe.
-          <p className="card px-4 py-3 text-label text-ink-400" data-state="access-unavailable">
-            {t("Access could not be confirmed — the board's access check did not answer, so campaigns stay closed.")}{" "}
-            {viewer.onRetryAccess && (
-              <button type="button" className="lnk" onClick={viewer.onRetryAccess}>
-                {t("Retry access check")}
-              </button>
-            )}
-          </p>
+          <Notice state="access-unavailable" onRetry={viewer.onRetryAccess} retryLabel={t("Retry access check")}>
+            {t("Access could not be confirmed — the board's access check did not answer, so campaigns stay closed.")}
+          </Notice>
         ) : (
-          <p className="card px-4 py-3 text-label text-ink-400" role="status">
-            {t("Checking whether this session may inspect campaigns…")}
-          </p>
+          <Notice>{t("Checking whether this session may inspect campaigns…")}</Notice>
         )
       )}
       {viewer.operator === false && (
-        <p className="card px-4 py-3 text-label text-ink-400">
-          {t("Sign in as the operator to inspect campaigns.")}
-        </p>
+        <Notice>{t("Sign in as the operator to inspect campaigns.")}</Notice>
       )}
       {viewer.operator && viewer.readOnly && !viewer.canvas && (
-        <p className="card px-4 py-3 text-label text-ink-400" data-state="read-only">
-          {t("Read-only view. Campaign creation and edits are unavailable.")}
-        </p>
+        <Notice state="read-only">{t("Read-only view. Campaign creation and edits are unavailable.")}</Notice>
       )}
       {viewer.operator && loading && (
-        <p className="text-secondary text-ink-400" role="status">
-          {t("Reading campaigns…")}
-        </p>
+        <Loading>{t("Reading campaigns…")}</Loading>
       )}
       {viewer.operator && error !== null && !loading && (
         <ErrorNotice onRetry={() => { void queryState.store.refresh(); void proposalState.store.refresh(); }} retryLabel={t("Retry")}>{t(error)}</ErrorNotice>
       )}
       {viewer.operator && error === null && !loading && campaigns.length === 0 && (
-        <div className="card px-4 py-5 text-secondary text-ink-400" data-empty="campaigns" role="status">
-          <p className="font-medium text-ink-200">{t("No campaigns yet")}</p>
-          <p className="mt-1">
-            {viewer.canvas ? t("Only real server rows appear here.") : t("Create the first campaign with New campaign. Only real server rows appear here.")}
-          </p>
-        </div>
+        <EmptyState name="campaigns" title={t("No campaigns yet")}>
+          {viewer.canvas ? t("No campaigns yet.") : t("Create the first campaign with New campaign.")}
+        </EmptyState>
       )}
       <span role="status"><QueryRefresh updating={queryState.updating} /></span>
       {viewer.operator && shown.length > 0 && (
-        <div
-          className="crm-table-wrap"
-          tabIndex={0}
-          role="region"
-          aria-label={t("Campaigns table — scroll horizontally to reach every column")}
-        >
-          <table className="crm-table">
-            <thead>
-              <tr>
-                <th scope="col">{t("Campaign")}</th>
-                <th scope="col">{t("Status")}</th>
-                <th scope="col">{t("Latest send")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((campaign) => (
-                <tr key={campaign.campaignId}>
-                  <td className="text-ink-100">
-                    <button type="button" className="lnk crm-campaign-name" title={campaign.campaignId} onClick={() => onSelect(campaign.campaignId)}>{campaignTitle(campaign)}</button>
-                    {campaign.name !== null && campaign.name !== campaign.subject && (
-                      <span className="crm-campaign-subject text-micro text-ink-500">{campaign.subject}</span>
-                    )}
-                  </td>
-                  <td data-campaign-status-cell>
-                    {(() => {
-                      const status = campaignStatus(sendsOf(campaign.campaignId));
-                      if (status === null) return <span className="text-ink-500">—</span>;
-                      return (
-                        <span
-                          className={`chip${status.chip === null ? "" : " crm-send-chip"}`}
-                          data-state={status.chip ?? undefined}
-                          data-campaign-status={status.key}
-                        >
-                          {t(status.label)}
-                        </span>
-                      );
-                    })()}
-                  </td>
-                  <td className="num text-ink-300" data-send-state>
-                    {(() => {
-                      const rows = sendsOf(campaign.campaignId);
-                      const send = rows === null ? null : latestSend(rows);
-                      if (send === null) {
-                        return <span className="text-ink-500">—</span>;
-                      }
-                      return (
-                        <span title={t("Accepted by the mail server — not proof of inbox delivery")}>
-                          {formatNumber(send.counts.accepted)} {t("accepted")}
-                        </span>
-                      );
-                    })()}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          label={t("Campaigns table — scroll horizontally to reach every column")}
+          wrapClassName="crm-table-wrap"
+          tableClassName="crm-table"
+          rowKey={(campaign) => campaign.campaignId}
+          rowProps={(campaign) => ({
+            className: "crm-row-open",
+            onClick: (e: { target: EventTarget }) => {
+              if ((e.target as HTMLElement).closest("button, input, a")) return;
+              onSelect(campaign.campaignId);
+            },
+          })}
+          rows={shown}
+          columns={[
+            {
+              key: "campaign",
+              header: t("Campaign"),
+              cellClassName: "text-ink-100",
+              cell: (campaign) => (
+                <>
+                  <button
+                    type="button"
+                    className="lnk crm-campaign-name"
+                    title={campaign.campaignId}
+                    onClick={() => onSelect(campaign.campaignId)}
+                  >
+                    {campaignTitle(campaign)}
+                  </button>
+                  {campaign.name !== null && campaign.name !== campaign.subject && (
+                    <span className="crm-campaign-subject text-micro text-ink-500">{campaign.subject}</span>
+                  )}
+                </>
+              ),
+            },
+            {
+              key: "status",
+              header: t("Status"),
+              cell: (campaign) => {
+                const status = campaignStatus(sendsOf(campaign.campaignId));
+                if (status === null) return <span className="text-ink-500">—</span>;
+                return (
+                  <span
+                    className={`chip${status.chip === null ? "" : " crm-send-chip"}`}
+                    data-state={status.chip ?? undefined}
+                    data-campaign-status={status.key}
+                  >
+                    {t(status.label)}
+                  </span>
+                );
+              },
+            },
+            {
+              key: "latest",
+              header: t("Latest send"),
+              cellClassName: "num text-ink-300",
+              cell: (campaign) => {
+                const rows = sendsOf(campaign.campaignId);
+                const send = rows === null ? null : latestSend(rows);
+                if (send === null) return <span className="text-ink-500">—</span>;
+                return (
+                  <span title={t("Accepted by the mail server — not proof of inbox delivery")}>
+                    {formatNumber(send.counts.accepted)} {t("accepted")}
+                  </span>
+                );
+              },
+            },
+          ]}
+        />
       )}
       {viewer.operator && !loading && error === null && campaigns.length > 0 && (
         <>
