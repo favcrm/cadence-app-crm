@@ -4,7 +4,7 @@ import { useEffect,useId,useRef,useState } from "react";
 import FrameDrawer from "../FrameDrawer";
 import ImportCsvDrawer from "./ImportCsvDrawer";
 import MergeCustomerDrawer from "./MergeCustomerDrawer";
-import { CustomerActivity, CustomerDocuments, CustomerSource, useCustomer360Mutation } from "./Customer360";
+import { CustomerActivity, CustomerDocuments, CustomerSource, useCustomer360Mutation, type ActivitySummary, type DocumentsSummary } from "./Customer360";
 import WorkspaceTabs from "../WorkspaceTabs";
 import { onScopeRetired,useScreenSurface } from "../../../bridge/scope";
 import { patchRoute } from "../../../bridge/route";
@@ -35,7 +35,7 @@ type CustomerFormFields,
 import { changeCustomerCustomFields, readCustomerCustomFields, type CustomerCustomFieldForm, type CustomerCustomFieldType } from "../customerCustomFields";
 import { QueryRefresh,useCrmQuery } from "../resources";
 import { isDefiniteCreateRefusal } from "../hostErrors";
-import { DEAL_STAGES,hostActions,parseRecordList,type ConsentMethod,type ConsentProvenance,type DealRecord,type DealStage,type HostRecord,type HostScope,type TaskRecord } from "../hostActions";
+import { DEAL_STAGES,hostActions,parseRecordList,TASK_PRIORITIES,type ConsentMethod,type ConsentProvenance,type DealRecord,type DealStage,type HostRecord,type HostScope,type TaskPriority,type TaskRecord } from "../hostActions";
 import { canEditCustomer, type Viewer } from "../viewer";
 
 /**
@@ -1134,14 +1134,32 @@ function CustomerNew({
 const CUSTOMER_TAB_PREFIX = "crm-customer";
 const CUSTOMER_TABS = [
   { id: "overview", label: "Overview" },
+  { id: "activity", label: "Activity" },
   { id: "deals", label: "Deals" },
   { id: "tasks", label: "Tasks" },
-  { id: "activity", label: "Activity" },
   { id: "documents", label: "Documents" },
-  { id: "fields", label: "Fields" },
-  { id: "access", label: "Access" },
 ] as const;
 type CustomerTab = typeof CUSTOMER_TABS[number]["id"];
+
+function dealStageTone(stage: DealStage): "ok" | "accent" | "fail" | "warn" | undefined {
+  if (stage === "won") return "ok";
+  if (stage === "proposal" || stage === "qualified") return "accent";
+  if (stage === "lost") return "fail";
+  if (stage === "lead") return "warn";
+  return undefined;
+}
+
+function consentTone(value: string | null): "ok" | "fail" | undefined {
+  if (value === "granted") return "ok";
+  if (value === "denied") return "fail";
+  return undefined;
+}
+
+function priorityTone(priority: string | null): "accent" | "warn" | undefined {
+  if (priority === "high") return "accent";
+  if (priority === "medium") return "warn";
+  return undefined;
+}
 
 function customerAccessRefused(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
@@ -1162,13 +1180,25 @@ function CustomerWorkspace({
   canDriveDrawer: boolean;
   onClose: () => void;
 }) {
-  const { t, formatNumber } = useLocale();
+  const { t, formatDate, formatNumber } = useLocale();
   const customer360Actions = ["source.set", "note.create", "note.archive", "activity.log", "task.create", "task.update", "quote.create", "quote.update", "quote.transition", "accounting.link", "invoice.draft_from_quote"];
   const headingRef = useRef<HTMLHeadingElement>(null);
   const moreActionsButton = useRef<HTMLButtonElement>(null);
   const moreActionsId = useId();
   const [activeTab, setActiveTab] = useState<CustomerTab>("overview");
   const [copyMessage, setCopyMessage] = useState("");
+  const [showEmptyDetails, setShowEmptyDetails] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [contactsOpen, setContactsOpen] = useState<boolean | null>(null);
+  const [fieldsOpen, setFieldsOpen] = useState<boolean | null>(null);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [showAccessPanel, setShowAccessPanel] = useState(false);
+  const [activityFocusTick, setActivityFocusTick] = useState(0);
+  const [activitySummary, setActivitySummary] = useState<ActivitySummary | null>(null);
+  const [documentsSummary, setDocumentsSummary] = useState<DocumentsSummary | null>(null);
+  const [acquisitionChannel, setAcquisitionChannel] = useState<string | null>(null);
+  const [showNewDealForm, setShowNewDealForm] = useState(false);
+  const [showNewTaskForm, setShowNewTaskForm] = useState(false);
   const openTab = (tab: CustomerTab) => {
     setActiveTab(tab);
     headingRef.current?.ownerDocument.getElementById(`${CUSTOMER_TAB_PREFIX}-tab-${tab}`)?.focus();
@@ -1201,12 +1231,15 @@ function CustomerWorkspace({
   const [dealTitleDraft, setDealTitleDraft] = useState("");
   const [dealAmountDraft, setDealAmountDraft] = useState("0");
   const [dealStageDraft, setDealStageDraft] = useState<DealStage>("lead");
+  const [dealNextStepDraft, setDealNextStepDraft] = useState("");
+  const [dealCloseDateDraft, setDealCloseDateDraft] = useState("");
   const [dealPending, setDealPending] = useState(false);
   const [dealFormError, setDealFormError] = useState<string | null>(null);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [tasksError, setTasksError] = useState<string | null>(null);
   const [taskTitleDraft, setTaskTitleDraft] = useState("");
   const [taskDueDraft, setTaskDueDraft] = useState("");
+  const [taskPriorityDraft, setTaskPriorityDraft] = useState<TaskPriority>("medium");
   const [taskPending, setTaskPending] = useState(false);
   const [taskFormError, setTaskFormError] = useState<string | null>(null);
   const dealsRequest = useRef(0);
@@ -1228,11 +1261,20 @@ function CustomerWorkspace({
     setTaskTitleDraft("");
     setDealAmountDraft("0");
     setDealStageDraft("lead");
+    setDealNextStepDraft("");
+    setDealCloseDateDraft("");
     setDealPending(false);
     setDealFormError(null);
     setTaskDueDraft("");
+    setTaskPriorityDraft("medium");
     setTaskPending(false);
     setTaskFormError(null);
+    setShowNewDealForm(false);
+    setShowNewTaskForm(false);
+    setActivitySummary(null);
+    setDocumentsSummary(null);
+    setAcquisitionChannel(null);
+    setShowAccessPanel(false);
     setDrawerFailed(false);
     setInlineEditor(null);
     setCopyMessage("");
@@ -1277,6 +1319,17 @@ function CustomerWorkspace({
     setDealsLoading(false);
     setTasks([]);
     setCopyMessage("");
+    setShowEmptyDetails(false);
+    setDetailsOpen(true);
+    setContactsOpen(null);
+    setFieldsOpen(null);
+    setConsentOpen(false);
+    setShowAccessPanel(false);
+    setActivitySummary(null);
+    setDocumentsSummary(null);
+    setAcquisitionChannel(null);
+    setShowNewDealForm(false);
+    setShowNewTaskForm(false);
   }, [recordId, scope]);
   useEffect(() => {
     if (viewer.operator === true && data !== null) {
@@ -1307,132 +1360,271 @@ function CustomerWorkspace({
     setDrawerFailed(false);
     void openCrmDrawer(target).catch(() => setDrawerFailed(true));
   };
+  const isContactsExpanded = contactsOpen ?? (view?.customerType === "organization" || (contacts?.length ?? 0) > 0);
+  const isFieldsExpanded = fieldsOpen ?? Object.keys(customFields ?? {}).length > 0;
+  const openDeals = deals.filter((deal) => deal.stage !== "won" && deal.stage !== "lost");
+  const openTasks = tasks.filter((task) => task.status === "open");
+  const pipelineByCurrency = openDeals.reduce<Record<string, number>>((acc, deal) => {
+    const cur = deal.currency || "HKD";
+    acc[cur] = (acc[cur] ?? 0) + deal.amountCents;
+    return acc;
+  }, {});
+  const pipelineHeadline = openDeals.length === 0
+    ? "HKD 0"
+    : Object.entries(pipelineByCurrency)
+        .map(([cur, cents]) => `${cur} ${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: cents % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`)
+        .join(" + ");
+
+  const allDetailRows = view ? [
+    { key: "type", term: t("Customer type"), empty: false, value: view.customerType === "" ? t("Not specified") : t(view.customerType === "person" ? "Person" : "Organization") },
+    {
+      key: "email",
+      term: t("Email"),
+      empty: !view.email,
+      value: view.email ? <a className="lnk" href={`mailto:${view.email}`}>{view.email}</a> : "—",
+    },
+    {
+      key: "phone",
+      term: t("Phone"),
+      empty: !view.phone,
+      value: view.phone ? <a className="lnk num" href={`tel:${view.phone}`}>{view.phone}</a> : "—",
+    },
+    {
+      key: "website",
+      term: t("Website"),
+      empty: !view.website,
+      value: safeWebsiteHref(view.website) ? (
+        <a className="lnk" href={safeWebsiteHref(view.website)!} target="_blank" rel="noopener noreferrer">
+          {view.website}
+        </a>
+      ) : (
+        view.website ?? "—"
+      ),
+    },
+    {
+      key: "tags",
+      term: t("Tags"),
+      empty: view.tags.length === 0,
+      value: view.tags.length > 0 ? (
+        <div className="crm-chips">
+          {view.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}
+        </div>
+      ) : "—",
+    },
+  ] : [];
+  const emptyDetailCount = allDetailRows.filter((row) => row.empty).length;
+  const visibleDetailRows = showEmptyDetails ? allDetailRows : allDetailRows.filter((row) => !row.empty);
+
   const panels = ready && record !== null && view !== null ? {
     overview: (
-      <div className="customer-workspace-grid">
-        <div className="customer-profile-panel">
-          <section className="crm-sect" aria-label={t("Profile")}>
-            <h4>{t("Profile")}</h4>
-            <Detail
-              className="crm-detail"
-              label={t("Customer fields")}
-              items={[
-                { key: "type", term: t("Customer type"), value: view.customerType === "" ? t("Not specified") : t(view.customerType === "person" ? "Person" : "Organization") },
-                {
-                  key: "website",
-                  term: t("Website"),
-                  value: safeWebsiteHref(view.website) ? (
-                    <a className="lnk" href={safeWebsiteHref(view.website)!} target="_blank" rel="noopener noreferrer">
-                      {view.website}
-                    </a>
-                  ) : (
-                    view.website ?? "—"
-                  ),
-                },
-                { key: "tags", term: t("Tags"), value: view.tags.length > 0 ? view.tags.join(", ") : "—" },
-              ]}
-            />
-          </section>
-          <section className="crm-sect" aria-label={t("Contacts")}>
-            <div className="customer-section-heading">
-              <h4>{t("Contacts")}</h4>
-              {canWrite && contacts !== null && contacts.length < 50 && (
-                <Button size="sm" onClick={() => openEditor({ mode: "contact", index: null })}>{t("Add contact")}</Button>
-              )}
+      <div className="crm-overview-stack">
+        <div className="crm-kpi-strip" aria-label={t("Account summary")}>
+          <div className="crm-kpi-cell">
+            <span className="crm-kpi-label">{t("Open pipeline")}</span>
+            <strong className="crm-kpi-value num">{pipelineHeadline}</strong>
+            <span className="crm-kpi-sub">
+              {dealsLoading && deals.length === 0
+                ? t("Loading pipeline…")
+                : `${formatNumber(openDeals.length)}${nextDealCursor ? "+" : ""} ${t(openDeals.length === 1 ? "open deal" : "open deals")}`}
+            </span>
+          </div>
+          <div className="crm-kpi-cell">
+            <span className="crm-kpi-label">{t("Open tasks")}</span>
+            <strong className="crm-kpi-value num">{formatNumber(openTasks.length)}</strong>
+            <span className="crm-kpi-sub">
+              {openTasks.length === 0
+                ? t("All caught up")
+                : openTasks[0]?.dueAt
+                  ? `${t("Due")} ${openTasks[0].dueAt.slice(0, 10)}`
+                  : `${formatNumber(tasks.length)} ${t("total")}`}
+            </span>
+          </div>
+          <div className="crm-kpi-cell">
+            <span className="crm-kpi-label">{t("Last activity")}</span>
+            <strong className="crm-kpi-value">
+              {activitySummary === null
+                ? "—"
+                : activitySummary.latest
+                  ? formatDate(activitySummary.latest.occurred_at * 1000, { dateStyle: "medium" })
+                  : t("None")}
+            </strong>
+            <span className="crm-kpi-sub">
+              {activitySummary?.latest ? t(activitySummary.latest.kind) : t("No visible activity.")}
+            </span>
+          </div>
+          <div className="crm-kpi-cell">
+            <span className="crm-kpi-label">{t("Documents")}</span>
+            <strong className="crm-kpi-value num">
+              {documentsSummary === null ? "—" : `${formatNumber(documentsSummary.count)}${documentsSummary.hasMore ? "+" : ""}`}
+            </strong>
+            <span className="crm-kpi-sub">
+              {documentsSummary?.accountingContactId
+                ? `${t("Accounting")}: ${documentsSummary.accountingContactId}`
+                : t("Quotes & invoices")}
+            </span>
+          </div>
+        </div>
+
+        <section className="crm-section-card" aria-label={t("Deals")}>
+          <div className="crm-section-card-head">
+            <div className="crm-section-card-title">
+              <h4>{t("Deals")}</h4>
+              <span className="chip">{formatNumber(deals.length)}{nextDealCursor ? "+" : ""}</span>
             </div>
-            {contacts === null ? (
-              <p className="text-secondary text-ink-400">{t("Contacts are unavailable for this record.")}</p>
-            ) : contacts.length === 0 ? (
-              <p className="text-secondary text-ink-400">{t("No contacts recorded yet.")}</p>
+            <div className="crm-section-card-actions">
+              {canWrite && (
+                <Button size="sm" variant="ghost" onClick={() => { setShowNewDealForm(true); openTab("deals"); }}>
+                  + {t("New deal")}
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => openTab("deals")}>{t("View all")}</Button>
+            </div>
+          </div>
+          <div className="crm-section-card-body">
+            {dealsError ? (
+              <ErrorNotice onRetry={refreshRelated}>{dealsError}</ErrorNotice>
+            ) : dealsLoading && deals.length === 0 ? (
+              <p className="text-secondary text-ink-400">{t("Loading pipeline…")}</p>
+            ) : deals.length === 0 ? (
+              <p className="text-secondary text-ink-400">{t("No deals linked to this customer.")}</p>
             ) : (
               <ul className="customer-contacts">
-                {contacts.map((contact, index) => (
-                  <li key={index}>
+                {deals.slice(0, 3).map((deal) => (
+                  <li key={deal.id}>
                     <div>
-                      <strong>{contact.name}</strong>
-                      {contact.title && <p>{contact.title}</p>}
-                      {contact.email && (
-                        <p className="num">
-                          <a className="lnk" href={`mailto:${contact.email}`}>{contact.email}</a>
-                        </p>
-                      )}
-                      {contact.phone && (
-                        <p className="num">
-                          <a className="lnk" href={`tel:${contact.phone}`}>{contact.phone}</a>
-                        </p>
-                      )}
+                      <div className="crm-item-title">
+                        <strong>{deal.title}</strong>
+                        <span className="chip" data-tone={dealStageTone(deal.stage)}>{t(deal.stage)}</span>
+                      </div>
+                      <p className="num">
+                        {deal.currency} {(deal.amountCents / 100).toLocaleString()}
+                        {deal.ownerLabel ? ` · ${deal.ownerLabel}` : ""}
+                        {deal.nextStep ? ` · ${t("Next step")}: ${deal.nextStep}` : ""}
+                        {deal.expectedCloseDate ? ` · ${deal.expectedCloseDate}` : ""}
+                      </p>
                     </div>
-                    {canWrite && <Button size="sm" aria-label={`${t("Edit contact")} ${contact.name}`} onClick={() => openEditor({ mode: "contact", index })}>{t("Edit")}</Button>}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void patchRoute({ section: "deals", view: "list", record_id: deal.id, segment_id: null })}
+                    >
+                      {t("Open deal")}
+                    </Button>
                   </li>
                 ))}
               </ul>
             )}
-          </section>
-        </div>
-        <div className="customer-summary-panel">
-          <section className="crm-sect" aria-label={t("Marketing consent")}>
-            <div className="customer-section-heading">
-              <h4>{t("Marketing consent")}</h4>
-              {canWrite && (
-                <Button size="sm" variant="ghost" onClick={() => openEditor({ mode: "consent" })}>{t("Record consent")}</Button>
+          </div>
+        </section>
+
+        <div className="crm-two-up">
+          <section className="crm-section-card" aria-label={t("Recent activity")}>
+            <div className="crm-section-card-head">
+              <div className="crm-section-card-title">
+                <h4>{t("Recent activity")}</h4>
+              </div>
+              <Button size="sm" variant="ghost" onClick={() => openTab("activity")}>{t("View all")}</Button>
+            </div>
+            <div className="crm-section-card-body">
+              {activitySummary === null ? (
+                <p className="text-secondary text-ink-400">{t("Loading activity…")}</p>
+              ) : activitySummary.recent.length === 0 ? (
+                <p className="text-secondary text-ink-400">{t("No visible activity.")}</p>
+              ) : (
+                <ul className="customer-contacts">
+                  {activitySummary.recent.map((ev) => (
+                    <li key={ev.event_id}>
+                      <div>
+                        <div className="crm-item-title">
+                          <span className="chip">{t(ev.kind)}</span>
+                          <strong>{ev.summary}</strong>
+                        </div>
+                        <p>
+                          {formatDate(ev.occurred_at * 1000, { dateStyle: "medium", timeStyle: "short" })} · {ev.actor ?? t("Not recorded")}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
-            <dl className="customer-consent">
-              <div data-consent="email">
-                <dt>{t("Email marketing")}</dt>
-                <dd>
-                  <span className="chip" data-tone={view.consentEmail === "granted" ? "ok" : undefined}>{t(consentLabel(view.consentEmail))}</span>
-                  <span className="text-micro text-ink-400">{t(view.consentEmail === "granted" ? "Can receive campaigns" : "No marketing until granted")}</span>
-                </dd>
-              </div>
-              <div data-consent="sms">
-                <dt>{t("SMS marketing")}</dt>
-                <dd>
-                  <span className="chip" data-tone={view.consentSms === "granted" ? "ok" : undefined}>{t(consentLabel(view.consentSms))}</span>
-                  <span className="text-micro text-ink-400">{t(view.consentSms === null ? "Not recorded" : "Per customer choice")}</span>
-                </dd>
-              </div>
-            </dl>
           </section>
-          <section className="crm-sect" aria-label={t("Deals")}>
-            <div className="customer-section-heading">
-              <h4>{t("Deals")}</h4>
-              <Button size="sm" variant="ghost" onClick={() => openTab("deals")}>{t("View deals")}</Button>
+
+          <section className="crm-section-card" aria-label={t("Open tasks")}>
+            <div className="crm-section-card-head">
+              <div className="crm-section-card-title">
+                <h4>{t("Open tasks")}</h4>
+                <span className="chip">{formatNumber(openTasks.length)}</span>
+              </div>
+              <div className="crm-section-card-actions">
+                {canWrite && (
+                  <Button size="sm" variant="ghost" onClick={() => { setShowNewTaskForm(true); openTab("tasks"); }}>
+                    + {t("New task")}
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => openTab("tasks")}>{t("View all")}</Button>
+              </div>
             </div>
-            <p className="text-secondary text-ink-400">
-              {dealsLoading && deals.length === 0
-                ? t("Loading pipeline…")
-                : `${formatNumber(deals.length)}${nextDealCursor ? "+" : ""} ${t("Deals")}`}
-            </p>
-            <div className="customer-section-heading">
-              <h4>{t("Tasks")}</h4>
-              <Button size="sm" variant="ghost" onClick={() => openTab("tasks")}>{t("View tasks")}</Button>
+            <div className="crm-section-card-body">
+              {tasksError ? (
+                <ErrorNotice onRetry={refreshRelated}>{tasksError}</ErrorNotice>
+              ) : openTasks.length === 0 ? (
+                <p className="text-secondary text-ink-400">{t("All caught up")}</p>
+              ) : (
+                <ul className="customer-contacts">
+                  {openTasks.slice(0, 4).map((task) => (
+                    <li key={task.id}>
+                      <div>
+                        <div className="crm-item-title">
+                          <strong>{task.title}</strong>
+                          {task.priority && (
+                            <span className="chip" data-tone={priorityTone(task.priority)}>{t(task.priority)}</span>
+                          )}
+                        </div>
+                        <p className="num">
+                          {task.dueAt ? `${t("Due")} ${task.dueAt.slice(0, 10)}` : t("No due date")}
+                          {task.assignee ? ` · ${task.assignee}` : ""}
+                        </p>
+                      </div>
+                      {canWrite && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={taskPending}
+                          onClick={() => {
+                            setTaskPending(true);
+                            void taskMutation.run("task.update", { customer_id: recordId, task_id: task.id, expected_revision: task.revision, patch: { status: "done" } })
+                              .finally(() => setTaskPending(false));
+                          }}
+                        >
+                          {t("Mark done")}
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
-            <p className="text-secondary text-ink-400">
-              {`${formatNumber(tasks.filter((task) => task.status === "open").length)} ${t("Open")}`}
-            </p>
-          </section>
-          <section className="crm-sect" aria-label={t("Recent activity")}>
-            <div className="customer-section-heading">
-              <h4>{t("Recent activity")}</h4>
-              <Button size="sm" variant="ghost" onClick={() => openTab("activity")}>{t("View all activity")}</Button>
-            </div>
-            <p className="text-secondary text-ink-400">{t("Open Activity to see available history and coverage.")}</p>
-            <div className="customer-section-heading">
-              <h4>{t("Documents")}</h4>
-              <Button size="sm" variant="ghost" onClick={() => openTab("documents")}>{t("View quotes and invoices")}</Button>
-            </div>
-            <p className="text-secondary text-ink-400">{t("Quotes are managed in CRM. Invoices belong to Accounting.")}</p>
           </section>
         </div>
       </div>
     ),
     deals: (
-      <section className="crm-sect" aria-label={t("Deals")}>
-        <h4>{t("Deals")}</h4>
-        {canWrite && (
+      <section className="crm-section-card" aria-label={t("Deals")}>
+        <div className="crm-section-card-head">
+          <div className="crm-section-card-title">
+            <h4>{t("Deals")}</h4>
+            <span className="chip">{formatNumber(deals.length)}{nextDealCursor ? "+" : ""}</span>
+          </div>
+          {canWrite && (
+            <Button size="sm" variant={showNewDealForm ? "ghost" : "primary"} onClick={() => setShowNewDealForm((open) => !open)}>
+              {showNewDealForm ? t("Cancel") : `+ ${t("New deal")}`}
+            </Button>
+          )}
+        </div>
+        {canWrite && showNewDealForm && (
           <form
-            className="grid gap-2 mb-3"
+            className="crm-inline-create-panel"
             onSubmit={(e) => {
               e.preventDefault();
               const trimmed = dealTitleDraft.trim();
@@ -1442,13 +1634,27 @@ function CustomerWorkspace({
               setDealPending(true);
               setDealFormError(null);
               void hostActions
-                .createDeal(scope, { customerId: recordId, title: trimmed, stage: dealStageDraft, amountCents: Math.round(parsed * 100) })
-                .then(() => { setDealTitleDraft(""); setDealAmountDraft("0"); refreshRelated(); })
+                .createDeal(scope, {
+                  customerId: recordId,
+                  title: trimmed,
+                  stage: dealStageDraft,
+                  amountCents: Math.round(parsed * 100),
+                  ...(dealNextStepDraft.trim() ? { nextStep: dealNextStepDraft.trim() } : {}),
+                  ...(dealCloseDateDraft ? { expectedCloseDate: dealCloseDateDraft } : {}),
+                })
+                .then(() => {
+                  setDealTitleDraft("");
+                  setDealAmountDraft("0");
+                  setDealNextStepDraft("");
+                  setDealCloseDateDraft("");
+                  setShowNewDealForm(false);
+                  refreshRelated();
+                })
                 .catch((err: unknown) => setDealFormError(friendlyError(err)))
                 .finally(() => setDealPending(false));
             }}
           >
-            <div className="crm-field-row flex gap-2">
+            <div className="crm-field-row-3">
               <Field label={t("Deal title")} id="crm-cust-deal-title" className="crm-field">
                 {(c) => <input {...c} className="field" maxLength={200} value={dealTitleDraft} onChange={(e) => setDealTitleDraft(e.target.value)} />}
               </Field>
@@ -1459,6 +1665,7 @@ function CustomerWorkspace({
                     value={dealStageDraft}
                     onChange={(v) => setDealStageDraft(v as DealStage)}
                     options={DEAL_STAGES.map((s) => ({ value: s, label: t(s) }))}
+                    full
                   />
                 )}
               </Field>
@@ -1466,153 +1673,173 @@ function CustomerWorkspace({
                 {(c) => <input {...c} type="number" min="0" step="0.01" className="field" value={dealAmountDraft} onChange={(e) => setDealAmountDraft(e.target.value)} />}
               </Field>
             </div>
+            <div className="crm-field-row">
+              <Field label={t("Next step")} id="crm-cust-deal-next" className="crm-field">
+                {(c) => <input {...c} className="field" maxLength={200} value={dealNextStepDraft} onChange={(e) => setDealNextStepDraft(e.target.value)} />}
+              </Field>
+              <Field label={t("Expected close date")} id="crm-cust-deal-close" className="crm-field">
+                {(c) => <input {...c} type="date" className="field" value={dealCloseDateDraft} onChange={(e) => setDealCloseDateDraft(e.target.value)} />}
+              </Field>
+            </div>
             {dealFormError && <ErrorNotice bare>{dealFormError}</ErrorNotice>}
-            <div>
+            <div className="crm-inline-actions">
               <Button type="submit" size="sm" variant="primary" loading={dealPending} disabled={dealPending || !dealTitleDraft.trim()}>
                 {t("Add deal")}
               </Button>
             </div>
           </form>
         )}
-        {dealsError ? <ErrorNotice onRetry={refreshRelated}>{dealsError}</ErrorNotice>
-          : deals.length === 0 ? <p className="text-secondary text-ink-400">{t("No deals linked to this customer.")}</p>
-          : (
-            <ul className="customer-contacts" aria-label={t("Deals")}>
-              {deals.map((deal) => (
-                <li key={deal.id}>
-                  <div>
-                    <strong>{deal.title}</strong>
-                    <p className="num">{deal.stage} · {deal.currency} {(deal.amountCents / 100).toLocaleString()}</p>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void patchRoute({ section: "deals", view: "list", record_id: deal.id, segment_id: null })}
-                  >
-                    {t("Open deal")}
-                  </Button>
-                </li>
-              ))}
-            </ul>
+        <div className="crm-section-card-body">
+          {dealsError ? <ErrorNotice onRetry={refreshRelated}>{dealsError}</ErrorNotice>
+            : deals.length === 0 ? <p className="text-secondary text-ink-400">{t("No deals linked to this customer.")}</p>
+            : (
+              <ul className="customer-contacts" aria-label={t("Deals")}>
+                {deals.map((deal) => (
+                  <li key={deal.id}>
+                    <div>
+                      <div className="crm-item-title">
+                        <strong>{deal.title}</strong>
+                        <span className="chip" data-tone={dealStageTone(deal.stage)}>{t(deal.stage)}</span>
+                      </div>
+                      <p className="num">
+                        {deal.currency} {(deal.amountCents / 100).toLocaleString()}
+                        {deal.ownerLabel ? ` · ${deal.ownerLabel}` : ""}
+                        {deal.nextStep ? ` · ${t("Next step")}: ${deal.nextStep}` : ""}
+                        {deal.expectedCloseDate ? ` · ${deal.expectedCloseDate}` : ""}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void patchRoute({ section: "deals", view: "list", record_id: deal.id, segment_id: null })}
+                    >
+                      {t("Open deal")}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          {nextDealCursor && (
+            <div className="crm-load-more-row">
+              <Button size="sm" loading={dealsLoading} disabled={dealsLoading} onClick={() => loadDeals(nextDealCursor)}>{t("Load more deals")}</Button>
+            </div>
           )}
-        {nextDealCursor && <Button size="sm" loading={dealsLoading} disabled={dealsLoading} onClick={() => loadDeals(nextDealCursor)}>{t("Load more deals")}</Button>}
+        </div>
       </section>
     ),
     tasks: (
-      <section className="crm-sect" aria-label={t("Tasks")}>
-        <h4>{t("Tasks")}</h4>
-        {canWrite && (
+      <section className="crm-section-card" aria-label={t("Tasks")}>
+        <div className="crm-section-card-head">
+          <div className="crm-section-card-title">
+            <h4>{t("Tasks")}</h4>
+            <span className="chip">{formatNumber(openTasks.length)} {t("Open")}</span>
+          </div>
+          {canWrite && (
+            <Button size="sm" variant={showNewTaskForm ? "ghost" : "primary"} onClick={() => setShowNewTaskForm((open) => !open)}>
+              {showNewTaskForm ? t("Cancel") : `+ ${t("New task")}`}
+            </Button>
+          )}
+        </div>
+        {canWrite && showNewTaskForm && (
           <form
-            className="grid gap-2 mb-3"
+            className="crm-inline-create-panel"
             onSubmit={(e) => {
               e.preventDefault();
               const trimmed = taskTitleDraft.trim();
               if (!trimmed) { setTaskFormError(t("Task title is required.")); return; }
               setTaskPending(true);
               setTaskFormError(null);
-              void taskMutation.run("task.create", { customer_id: recordId, title: trimmed, ...(taskDueDraft ? { due_at: Math.floor(new Date(`${taskDueDraft}T00:00:00Z`).getTime() / 1000) } : {}) })
-                .then((applied) => { if (applied) { setTaskTitleDraft(""); setTaskDueDraft(""); } })
+              void taskMutation.run("task.create", {
+                customer_id: recordId,
+                title: trimmed,
+                priority: taskPriorityDraft,
+                ...(taskDueDraft ? { due_at: Math.floor(new Date(`${taskDueDraft}T00:00:00Z`).getTime() / 1000) } : {}),
+              })
+                .then((applied) => {
+                  if (applied) {
+                    setTaskTitleDraft("");
+                    setTaskDueDraft("");
+                    setShowNewTaskForm(false);
+                  }
+                })
                 .finally(() => setTaskPending(false));
             }}
           >
-            <div className="crm-field-row flex gap-2">
+            <div className="crm-field-row-3">
               <Field label={t("Task title")} id="crm-cust-task-title" className="crm-field">
                 {(c) => <input {...c} className="field" maxLength={200} value={taskTitleDraft} onChange={(e) => setTaskTitleDraft(e.target.value)} />}
               </Field>
               <Field label={t("Due date")} id="crm-cust-task-due" className="crm-field">
                 {(c) => <input {...c} type="date" className="field" value={taskDueDraft} onChange={(e) => setTaskDueDraft(e.target.value)} />}
               </Field>
+              <Field label={t("Priority")} id="crm-cust-task-priority" className="crm-field">
+                {(c) => (
+                  <Select
+                    {...c}
+                    value={taskPriorityDraft}
+                    onChange={(v) => setTaskPriorityDraft(v as TaskPriority)}
+                    options={TASK_PRIORITIES.map((p) => ({ value: p, label: t(p === "low" ? "Low" : p === "medium" ? "Medium" : "High") }))}
+                    full
+                  />
+                )}
+              </Field>
             </div>
             {taskFormError && <ErrorNotice bare>{taskFormError}</ErrorNotice>}
-            <p role="status">{taskMutation.message}</p>
-            <div>
+            {taskMutation.message && <p role="status" className="text-micro text-ink-400">{taskMutation.message}</p>}
+            <div className="crm-inline-actions">
               <Button type="submit" size="sm" variant="primary" loading={taskPending} disabled={taskPending || !taskTitleDraft.trim()}>
                 {t("Add task")}
               </Button>
             </div>
           </form>
         )}
-        {tasksError ? <ErrorNotice onRetry={refreshRelated}>{tasksError}</ErrorNotice>
-          : tasks.length === 0 ? <p className="text-secondary text-ink-400">{t("No tasks linked to this customer.")}</p>
-          : (
-            <ul className="customer-contacts" aria-label={t("Tasks")}>
-              {tasks.map((task) => (
-                <li key={task.id}>
-                  <div>
-                    <strong>{task.title}</strong>
-                    <p className="num">{task.status}{task.dueAt ? ` · ${task.dueAt.slice(0, 10)}` : ""}</p>
-                  </div>
-                  <div className="crm-chips">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void patchRoute({ section: "tasks", view: "list", record_id: task.id, segment_id: null })}
-                    >
-                      {t("Open task")}
-                    </Button>
-                    {canWrite && task.status === "open" && (
+        <div className="crm-section-card-body">
+          {tasksError ? <ErrorNotice onRetry={refreshRelated}>{tasksError}</ErrorNotice>
+            : tasks.length === 0 ? <p className="text-secondary text-ink-400">{t("No tasks linked to this customer.")}</p>
+            : (
+              <ul className="customer-contacts" aria-label={t("Tasks")}>
+                {tasks.map((task) => (
+                  <li key={task.id}>
+                    <div>
+                      <div className="crm-item-title">
+                        <strong>{task.title}</strong>
+                        {task.priority && (
+                          <span className="chip" data-tone={priorityTone(task.priority)}>{t(task.priority)}</span>
+                        )}
+                      </div>
+                      <p className="num">
+                        {task.status}
+                        {task.dueAt ? ` · ${task.dueAt.slice(0, 10)}` : ""}
+                        {task.assignee ? ` · ${task.assignee}` : ""}
+                      </p>
+                    </div>
+                    <div className="crm-chips">
                       <Button
                         size="sm"
-                        disabled={taskPending}
-                        onClick={() => {
-                          setTaskPending(true);
-                          void taskMutation.run("task.update", { customer_id: recordId, task_id: task.id, expected_revision: task.revision, patch: { status: "done" } })
-                            .finally(() => setTaskPending(false));
-                        }}
+                        variant="ghost"
+                        onClick={() => void patchRoute({ section: "tasks", view: "list", record_id: task.id, segment_id: null })}
                       >
-                        {t("Mark done")}
+                        {t("Open task")}
                       </Button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-      </section>
-    ),
-    fields: (
-      <section className="crm-sect" aria-label={t("Custom fields")}>
-        <div className="customer-section-heading">
-          <h4>{t("Custom fields")}</h4>
-          {canWrite && customFields !== null && Object.keys(customFields).length < 64 && (
-            <Button size="sm" onClick={() => openEditor({ mode: "custom", key: null })}>{t("Add field")}</Button>
-          )}
+                      {canWrite && task.status === "open" && (
+                        <Button
+                          size="sm"
+                          disabled={taskPending}
+                          onClick={() => {
+                            setTaskPending(true);
+                            void taskMutation.run("task.update", { customer_id: recordId, task_id: task.id, expected_revision: task.revision, patch: { status: "done" } })
+                              .finally(() => setTaskPending(false));
+                          }}
+                        >
+                          {t("Mark done")}
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
         </div>
-        {customFields === null ? (
-          <p className="text-secondary text-ink-400">{t("Custom fields are unavailable for this record.")}</p>
-        ) : Object.keys(customFields).length === 0 ? (
-          <p className="text-secondary text-ink-400">{t("No custom fields recorded yet.")}</p>
-        ) : (
-          <ul className="customer-contacts">
-            {Object.entries(customFields).map(([key, field]) => (
-              <li key={key}>
-                <div>
-                  <strong>{field.label}</strong>
-                  <p>{field.type === "boolean" ? t(field.value ? "Yes" : "No") : String(field.value)}</p>
-                  <p className="num">{key}</p>
-                </div>
-                {canWrite && <Button size="sm" aria-label={`${t("Edit field")} ${field.label}`} onClick={() => openEditor({ mode: "custom", key })}>{t("Edit")}</Button>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    ),
-    access: (
-      <section className="crm-sect" aria-label={t("Access")}>
-        <h4>{t("Your access")}</h4>
-        <p>{t(canWrite ? "You can view and edit this customer." : "You can view this customer, but cannot edit it.")}</p>
-        <p className="text-secondary text-ink-400">{t("Customer sharing cannot be managed from this screen.")}</p>
-        <details className="crm-diag">
-          <summary>{t("Record diagnostics")}</summary>
-          <p className="text-micro text-ink-500 mb-2">
-            {t("Customer access is checked by the server for every request.")}
-          </p>
-          <p className="num text-micro text-ink-500">
-            {t("Record")} <span className="num">{recordId}</span> · {t("revision")} r{record.revision} · {t("digest")}{" "}
-            {record.digest.slice(0, 18)}…
-          </p>
-        </details>
       </section>
     ),
   } : null;
@@ -1628,6 +1855,9 @@ function CustomerWorkspace({
               <h3 ref={headingRef} tabIndex={-1} data-outlet-heading className="customer-name font-medium text-ink-100">
                 {ready && view ? view.displayName : t("Customer details")}
               </h3>
+              {ready && view && view.customerType !== "" && (
+                <span className="chip">{t(view.customerType === "person" ? "Person" : "Organization")}</span>
+              )}
               {ready && view && view.tags.length > 0 && (
                 <div className="customer-tags" aria-label={t("Tags")}>
                   {view.tags.map((tag) => (
@@ -1636,9 +1866,9 @@ function CustomerWorkspace({
                 </div>
               )}
             </div>
-            {ready && view && (view.email || view.phone) && (
+            {ready && view && (
               <div className="customer-contact text-label text-ink-400">
-                {view.email && (
+                {view.email ? (
                   <span className="customer-email">
                     <a className="lnk" href={`mailto:${view.email}`}>{view.email}</a>
                     <button
@@ -1669,34 +1899,88 @@ function CustomerWorkspace({
                     </button>
                     <span role="status" className="customer-copy-status text-micro text-ink-400">{copyMessage}</span>
                   </span>
-                )}
-                {view.email && view.phone && <span className="customer-contact-sep" aria-hidden="true">·</span>}
-                {view.phone && <a className="lnk num" href={`tel:${view.phone}`}>{view.phone}</a>}
+                ) : canWrite ? (
+                  <button type="button" className="lnk text-label" onClick={() => openEditor({ mode: "edit" })}>
+                    + {t("Add email")}
+                  </button>
+                ) : null}
+                {(view.email || canWrite) && (view.phone || canWrite) && <span className="customer-contact-sep" aria-hidden="true">·</span>}
+                {view.phone ? (
+                  <a className="lnk num" href={`tel:${view.phone}`}>{view.phone}</a>
+                ) : canWrite ? (
+                  <button type="button" className="lnk text-label" onClick={() => openEditor({ mode: "edit" })}>
+                    + {t("Add phone")}
+                  </button>
+                ) : null}
               </div>
             )}
           </div>
         </div>
-        {ready && canWrite && (
+        {ready && (
           <div className="customer-actions">
-            <Button size="sm" variant="primary" onClick={() => openEditor({ mode: "edit" })}>{t("Edit")}</Button>
-            <button ref={moreActionsButton} type="button" className="btn btn-sm" aria-label={t("More actions")} title={t("More actions")} popoverTarget={moreActionsId}>⋯</button>
-            <div id={moreActionsId} popover="auto" className="customer-action-menu">
-              <Button size="sm" variant="ghost" onClick={(event) => {
-                event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-                moreActionsButton.current?.focus({ preventScroll: true });
-                openEditor({ mode: "consent" });
-              }}>{t("Record consent")}</Button>
-              {viewer.canMerge && (
-                <Button size="sm" variant="ghost" onClick={(event) => {
-                  event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-                  moreActionsButton.current?.focus({ preventScroll: true });
-                  openEditor({ mode: "merge" });
-                }}>{t("Merge duplicate")}</Button>
-              )}
-            </div>
+            {canWrite && (
+              <>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    openTab("activity");
+                    setActivityFocusTick((n) => n + 1);
+                  }}
+                >
+                  + {t("Log activity")}
+                </Button>
+                <Button size="sm" onClick={() => openEditor({ mode: "edit" })}>{t("Edit")}</Button>
+                <button ref={moreActionsButton} type="button" className="btn btn-sm" aria-label={t("More actions")} title={t("More actions")} popoverTarget={moreActionsId}>⋯</button>
+                <div id={moreActionsId} popover="auto" className="customer-action-menu">
+                  <Button size="sm" variant="ghost" onClick={(event) => {
+                    event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                    moreActionsButton.current?.focus({ preventScroll: true });
+                    openEditor({ mode: "consent" });
+                  }}>{t("Record consent")}</Button>
+                  {viewer.canMerge && (
+                    <Button size="sm" variant="ghost" onClick={(event) => {
+                      event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                      moreActionsButton.current?.focus({ preventScroll: true });
+                      openEditor({ mode: "merge" });
+                    }}>{t("Merge duplicate")}</Button>
+                  )}
+                  <Button size="sm" variant="ghost" onClick={(event) => {
+                    event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                    moreActionsButton.current?.focus({ preventScroll: true });
+                    setShowAccessPanel((open) => !open);
+                  }}>{t("Access & diagnostics")}</Button>
+                </div>
+              </>
+            )}
+            {!canWrite && (
+              <Button size="sm" variant="ghost" onClick={() => setShowAccessPanel((open) => !open)}>
+                {t("Access & diagnostics")}
+              </Button>
+            )}
           </div>
         )}
       </header>
+      {ready && showAccessPanel && (
+        <section className="crm-section-card crm-section-card-pad crm-access-panel" aria-label={t("Access")}>
+          <div className="customer-section-heading">
+            <h4>{t("Access & diagnostics")}</h4>
+            <Button size="sm" variant="ghost" onClick={() => setShowAccessPanel(false)}>{t("Close")}</Button>
+          </div>
+          <p className="text-secondary text-ink-200">{t(canWrite ? "You can view and edit this customer." : "You can view this customer, but cannot edit it.")}</p>
+          <p className="text-micro text-ink-400">{t("Customer sharing cannot be managed from this screen.")}</p>
+          <details className="crm-diag">
+            <summary>{t("Record diagnostics")}</summary>
+            <p className="text-micro text-ink-500 mb-2">
+              {t("Customer access is checked by the server for every request.")}
+            </p>
+            <p className="num text-micro text-ink-500">
+              {t("Record")} <span className="num">{recordId}</span> · {t("revision")} r{record.revision} · {t("digest")}{" "}
+              {record.digest.slice(0, 18)}…
+            </p>
+          </details>
+        </section>
+      )}
       {drawerFailed && <ErrorNotice>{t("Could not open this drawer.")}</ErrorNotice>}
       {accessLost ? <ErrorNotice onRetry={reload}>{t("You do not have access to customer records.")}</ErrorNotice>
         : data === null && (inFlight || (error === null && viewer.operator === true)) ? <Loading>{t("Reading the record…")}</Loading>
@@ -1706,26 +1990,251 @@ function CustomerWorkspace({
               <>
                 <span role="status"><QueryRefresh updating={inFlight} /></span>
                 {!canWrite && !viewer.canvas && <Notice state="read-only">{t("You can view this customer, but cannot edit it.")}</Notice>}
-                <WorkspaceTabs
-                  idPrefix={CUSTOMER_TAB_PREFIX}
-                  label="Customer sections"
-                  tabs={CUSTOMER_TABS.map((tab) => ({
-                    ...tab,
-                    badge:
-                      tab.id === "deals" && !dealsError && (deals.length > 0 || nextDealCursor)
-                        ? `${deals.length}${nextDealCursor ? "+" : ""}`
-                        : tab.id === "tasks" && !tasksError && tasks.some((item) => item.status === "open")
-                          ? String(tasks.filter((item) => item.status === "open").length)
-                          : null,
-                  }))}
-                  active={activeTab}
-                  onChange={setActiveTab}
-                >
-                  {activeTab !== "activity" && activeTab !== "documents" && panels?.[activeTab]}
-                  <div hidden={activeTab !== "overview"}><CustomerSource scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} /></div>
-                  <div hidden={activeTab !== "activity"}><CustomerActivity scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} deals={deals} nextDealCursor={nextDealCursor} dealsLoading={dealsLoading} dealsError={dealsError} loadMoreDeals={() => loadDeals(nextDealCursor ?? undefined)} /></div>
-                  <div hidden={activeTab !== "documents"}><CustomerDocuments scope={scope} customerId={recordId} canWrite={canWrite} actions={customer360Actions} onAccessLost={onAccessLost} /></div>
-                </WorkspaceTabs>
+                <div className="crm-account-grid">
+                  <aside className="crm-account-rail" aria-label={t("Profile")}>
+                    <section className="crm-rail-card" aria-label={t("Details")}>
+                      <div className="crm-rail-head">
+                        <button
+                          type="button"
+                          className="crm-rail-toggle"
+                          aria-expanded={detailsOpen}
+                          onClick={() => setDetailsOpen((open) => !open)}
+                        >
+                          <span className="crm-rail-chevron" aria-hidden="true">{detailsOpen ? "▾" : "▸"}</span>
+                          {t("Details")}
+                        </button>
+                        {canWrite && (
+                          <Button size="sm" variant="ghost" onClick={() => openEditor({ mode: "edit" })}>{t("Edit")}</Button>
+                        )}
+                      </div>
+                      {detailsOpen && (
+                        <div className="crm-rail-body">
+                          <Detail
+                            className="crm-detail crm-rail-detail"
+                            label={t("Customer fields")}
+                            items={visibleDetailRows}
+                          />
+                          {emptyDetailCount > 0 && (
+                            <button
+                              type="button"
+                              className="lnk crm-empty-toggle"
+                              onClick={() => setShowEmptyDetails((show) => !show)}
+                            >
+                              {showEmptyDetails ? t("Hide empty fields") : t("Show empty fields")}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </section>
+
+                    <section className="crm-rail-card" aria-label={t("Contacts")}>
+                      <div className="crm-rail-head">
+                        <button
+                          type="button"
+                          className="crm-rail-toggle"
+                          aria-expanded={isContactsExpanded}
+                          onClick={() => setContactsOpen(!isContactsExpanded)}
+                        >
+                          <span className="crm-rail-chevron" aria-hidden="true">{isContactsExpanded ? "▾" : "▸"}</span>
+                          {t("Contacts")}
+                          {contacts !== null && <span className="chip">{contacts.length}</span>}
+                        </button>
+                        {canWrite && contacts !== null && contacts.length < 50 && (
+                          <Button size="sm" variant="ghost" onClick={() => openEditor({ mode: "contact", index: null })}>+ {t("Add")}</Button>
+                        )}
+                      </div>
+                      {!isContactsExpanded ? (
+                        <div className="crm-rail-summary">
+                          {contacts === null
+                            ? t("Contacts are unavailable for this record.")
+                            : contacts.length === 0
+                              ? t("No contacts recorded yet.")
+                              : `${formatNumber(contacts.length)} ${t("Contacts")}`}
+                        </div>
+                      ) : (
+                        <div className="crm-rail-body">
+                          {contacts === null ? (
+                            <p className="text-micro text-ink-400">{t("Contacts are unavailable for this record.")}</p>
+                          ) : contacts.length === 0 ? (
+                            <p className="text-micro text-ink-400">{t("No contacts recorded yet.")}</p>
+                          ) : (
+                            <ul className="customer-contacts crm-rail-list">
+                              {contacts.map((contact, index) => (
+                                <li key={index}>
+                                  <div>
+                                    <strong>{contact.name}</strong>
+                                    {contact.title && <p>{contact.title}</p>}
+                                    {contact.email && (
+                                      <p className="num">
+                                        <a className="lnk" href={`mailto:${contact.email}`}>{contact.email}</a>
+                                      </p>
+                                    )}
+                                    {contact.phone && (
+                                      <p className="num">
+                                        <a className="lnk" href={`tel:${contact.phone}`}>{contact.phone}</a>
+                                      </p>
+                                    )}
+                                  </div>
+                                  {canWrite && <Button size="sm" variant="ghost" aria-label={`${t("Edit contact")} ${contact.name}`} onClick={() => openEditor({ mode: "contact", index })}>{t("Edit")}</Button>}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </section>
+
+                    <section className="crm-rail-card" aria-label={t("Custom fields")}>
+                      <div className="crm-rail-head">
+                        <button
+                          type="button"
+                          className="crm-rail-toggle"
+                          aria-expanded={isFieldsExpanded}
+                          onClick={() => setFieldsOpen(!isFieldsExpanded)}
+                        >
+                          <span className="crm-rail-chevron" aria-hidden="true">{isFieldsExpanded ? "▾" : "▸"}</span>
+                          {t("Custom fields")}
+                          {customFields !== null && <span className="chip">{Object.keys(customFields).length}</span>}
+                        </button>
+                        {canWrite && customFields !== null && Object.keys(customFields).length < 64 && (
+                          <Button size="sm" variant="ghost" onClick={() => openEditor({ mode: "custom", key: null })}>+ {t("Add")}</Button>
+                        )}
+                      </div>
+                      {isFieldsExpanded && (
+                        <div className="crm-rail-body">
+                          {customFields === null ? (
+                            <p className="text-micro text-ink-400">{t("Custom fields are unavailable for this record.")}</p>
+                          ) : Object.keys(customFields).length === 0 ? (
+                            <p className="text-micro text-ink-400">{t("No custom fields recorded yet.")}</p>
+                          ) : (
+                            <ul className="customer-contacts crm-rail-list">
+                              {Object.entries(customFields).map(([key, field]) => (
+                                <li key={key}>
+                                  <div>
+                                    <strong>{field.label}</strong>
+                                    <p>{field.type === "boolean" ? t(field.value ? "Yes" : "No") : String(field.value)}</p>
+                                    <p className="num">{key}</p>
+                                  </div>
+                                  {canWrite && <Button size="sm" variant="ghost" aria-label={`${t("Edit field")} ${field.label}`} onClick={() => openEditor({ mode: "custom", key })}>{t("Edit")}</Button>}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </section>
+
+                    <section className="crm-rail-card" aria-label={t("Consent & source")}>
+                      <div className="crm-rail-head">
+                        <button
+                          type="button"
+                          className="crm-rail-toggle"
+                          aria-expanded={consentOpen}
+                          onClick={() => setConsentOpen((open) => !open)}
+                        >
+                          <span className="crm-rail-chevron" aria-hidden="true">{consentOpen ? "▾" : "▸"}</span>
+                          {t("Consent & source")}
+                        </button>
+                        {canWrite && (
+                          <Button size="sm" variant="ghost" onClick={() => openEditor({ mode: "consent" })}>{t("Update")}</Button>
+                        )}
+                      </div>
+                      {!consentOpen && view && (
+                        <div className="crm-rail-summary">
+                          <span className="chip" data-tone={consentTone(view.consentEmail)}>
+                            {t("Email")}: {t(consentLabel(view.consentEmail))}
+                          </span>
+                          <span className="chip" data-tone={consentTone(view.consentSms)}>
+                            {t("SMS")}: {t(consentLabel(view.consentSms))}
+                          </span>
+                          <span className="text-micro text-ink-400">
+                            {acquisitionChannel ? t(acquisitionChannel) : t("Not recorded")}
+                          </span>
+                        </div>
+                      )}
+                      <div className="crm-rail-body" hidden={!consentOpen}>
+                        {view && (
+                          <dl className="customer-consent">
+                            <div data-consent="email">
+                              <dt>{t("Email marketing")}</dt>
+                              <dd>
+                                <span className="chip" data-tone={consentTone(view.consentEmail)}>{t(consentLabel(view.consentEmail))}</span>
+                                <span className="text-micro text-ink-400">{t(view.consentEmail === "granted" ? "Can receive campaigns" : "No marketing until granted")}</span>
+                              </dd>
+                            </div>
+                            <div data-consent="sms">
+                              <dt>{t("SMS marketing")}</dt>
+                              <dd>
+                                <span className="chip" data-tone={consentTone(view.consentSms)}>{t(consentLabel(view.consentSms))}</span>
+                                <span className="text-micro text-ink-400">{t(view.consentSms === null ? "Not recorded" : "Per customer choice")}</span>
+                              </dd>
+                            </div>
+                          </dl>
+                        )}
+                        <CustomerSource
+                          compact
+                          scope={scope}
+                          customerId={recordId}
+                          canWrite={canWrite}
+                          actions={customer360Actions}
+                          onAccessLost={onAccessLost}
+                          onLoaded={(info) => setAcquisitionChannel(info.acquisitionChannel)}
+                        />
+                      </div>
+                    </section>
+                  </aside>
+
+                  <div className="crm-main-canvas">
+                    <WorkspaceTabs
+                      idPrefix={CUSTOMER_TAB_PREFIX}
+                      label="Customer sections"
+                      tabs={CUSTOMER_TABS.map((tab) => ({
+                        ...tab,
+                        badge:
+                          tab.id === "deals" && !dealsError && (deals.length > 0 || nextDealCursor)
+                            ? `${deals.length}${nextDealCursor ? "+" : ""}`
+                            : tab.id === "tasks" && !tasksError && tasks.some((item) => item.status === "open")
+                              ? String(tasks.filter((item) => item.status === "open").length)
+                              : tab.id === "activity" && activitySummary && activitySummary.count > 0
+                                ? `${activitySummary.count}${activitySummary.hasMore ? "+" : ""}`
+                                : tab.id === "documents" && documentsSummary && documentsSummary.count > 0
+                                  ? `${documentsSummary.count}${documentsSummary.hasMore ? "+" : ""}`
+                                  : null,
+                      }))}
+                      active={activeTab}
+                      onChange={setActiveTab}
+                    >
+                      {activeTab !== "activity" && activeTab !== "documents" && panels?.[activeTab]}
+                      <div hidden={activeTab !== "activity"}>
+                        <CustomerActivity
+                          scope={scope}
+                          customerId={recordId}
+                          canWrite={canWrite}
+                          actions={customer360Actions}
+                          onAccessLost={onAccessLost}
+                          deals={deals}
+                          nextDealCursor={nextDealCursor}
+                          dealsLoading={dealsLoading}
+                          dealsError={dealsError}
+                          loadMoreDeals={() => loadDeals(nextDealCursor ?? undefined)}
+                          focusRequest={activityFocusTick}
+                          onSummaryLoaded={setActivitySummary}
+                          onTaskCreated={refreshRelated}
+                        />
+                      </div>
+                      <div hidden={activeTab !== "documents"}>
+                        <CustomerDocuments
+                          scope={scope}
+                          customerId={recordId}
+                          canWrite={canWrite}
+                          actions={customer360Actions}
+                          onAccessLost={onAccessLost}
+                          onDocumentsSummary={setDocumentsSummary}
+                        />
+                      </div>
+                    </WorkspaceTabs>
+                  </div>
+                </div>
               </>
             )}
       {ready && canWrite && inlineEditor && (
@@ -1788,7 +2297,7 @@ export function CustomerDrawerScreen({ scope, viewer, target, onClose }: {
           edit={mode === "edit"
             ? {
                 formId: "crm-customer-edit",
-                title: t("Edit profile — saving is refused if the record changed since you opened it"),
+                title: t("Edit profile"),
                 pending,
                 onCancel: onClose,
                 body: (
